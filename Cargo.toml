@@ -1,0 +1,27 @@
+[package]
+name = "senano-gpui-dltool-ai"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+auto-launch = "0.6.0"
+dirs = "7.0.0"
+env_logger = "0.11.11"
+gpui-kit = "0.10.0"
+log = "0.4.35"
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "rustls", "socks"] }
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+smol = "2.0.2"
+tray-icon = "0.26.1"
+url = "2.5.8"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Time", "Win32_System_SystemInformation", "Win32_Globalization", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }
+winreg = "0.56.0"
+
+# M1 里程碑按设计文档第 2 节预置后续里程碑依赖：
+# M2 使用 reqwest（下载引擎），M4 使用 tray-icon / auto-launch / winreg（托盘/自启/系统代理）。
+# 对应里程碑接入后删除本 lint 配置以恢复未使用依赖检查。
+[lints.cargo]
+unused_dependencies = "allow"
