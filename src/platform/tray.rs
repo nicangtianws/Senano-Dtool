@@ -16,32 +16,17 @@ pub enum TrayCommand {
     Quit,
 }
 
-/// 生成托盘图标（32×32 RGBA）：蓝色方块 + 白色向下箭头。
+/// 生成托盘图标（64×64 RGBA，来自 assets/app-icon-64.rgba）。
 ///
 /// 注意：tray-icon 的 Icon::from_rgba 在转 HICON 时把每像素 1 字节的 alpha mask
 /// 传给了期望 1 位/像素的 CreateIcon，带透明像素的图标会在任务栏上渲染为
-/// 黑色块（暗色任务栏上几乎不可见）。因此图标必须全不透明背景。
+/// 黑色块（暗色任务栏上几乎不可见）。因此该资源在构建时已把 alpha 全部置为 255
+/// （透明区域合成到白底），不得直接换成带 alpha 的 PNG 解码结果。
 fn make_icon() -> Icon {
-    const SIZE: u32 = 32;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    let background = [0x2f, 0x81, 0xf7, 0xff];
-    let arrow = [0xff, 0xff, 0xff, 0xff];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let i = ((y * SIZE + x) * 4) as usize;
-            // 向下箭头：箭杆 + 箭头 + 底部横杆
-            let in_shaft = (14..=17).contains(&x) && (7..=21).contains(&y);
-            let in_head = x.abs_diff(16) + y.abs_diff(22) <= 7 && y <= 22;
-            let in_bar = (10..=21).contains(&x) && (24..=26).contains(&y);
-            if in_shaft || in_head || in_bar {
-                rgba[i..i + 4].copy_from_slice(&arrow);
-            } else {
-                // 全不透明背景（四角同底色，见上注释）
-                rgba[i..i + 4].copy_from_slice(&background);
-            }
-        }
-    }
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("托盘图标数据无效")
+    const SIZE: u32 = 64;
+    const RGBA: &[u8] = include_bytes!("../../assets/app-icon-64.rgba");
+    debug_assert_eq!(RGBA.len(), (SIZE * SIZE * 4) as usize);
+    Icon::from_rgba(RGBA.to_vec(), SIZE, SIZE).expect("托盘图标数据无效")
 }
 
 /// 托盘句柄（进程生命周期内常驻）。

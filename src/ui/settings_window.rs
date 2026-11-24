@@ -13,6 +13,10 @@ use super::i18n::{self, Lang};
 use super::main_window::MainView;
 use super::theme::{self, Palette};
 
+/// 关于页展示信息（T-02/T-03 已确定）。
+const ABOUT_AUTHOR: &str = "Himeno Sena";
+const ABOUT_HOMEPAGE: &str = "https://himenosena.top/";
+
 /// 设置窗口视图。
 pub struct SettingsView {
     settings: SettingsService,
@@ -28,6 +32,7 @@ struct SettingsInputs {
     download_dir: Entity<InputState>,
     proxy_host: Entity<InputState>,
     proxy_port: Entity<InputState>,
+    user_agent: Entity<InputState>,
 }
 
 impl SettingsView {
@@ -156,6 +161,12 @@ impl SettingsView {
             state.set_value(settings.proxy_port.to_string(), window, cx);
             state
         });
+        let user_agent = cx.new(|cx| {
+            let mut state = InputState::new(window, cx)
+                .placeholder(i18n::tr("settings_user_agent_hint", Lang::resolve(&settings.language)));
+            state.set_value(settings.user_agent.clone(), window, cx);
+            state
+        });
 
         let settings_service = self.settings.clone();
         cx.observe(&threads, move |this, input, cx| {
@@ -191,12 +202,20 @@ impl SettingsView {
             }
         })
         .detach();
+        let settings_service = self.settings.clone();
+        cx.observe(&user_agent, move |this, input, cx| {
+            let value = input.read(cx).value().to_string();
+            let _ = settings_service.update(|s| s.user_agent = value);
+            this.notify_inputs(cx);
+        })
+        .detach();
 
         self.inputs = Some(SettingsInputs {
             threads,
             download_dir,
             proxy_host,
             proxy_port,
+            user_agent,
         });
     }
 
@@ -352,6 +371,7 @@ impl Render for SettingsView {
         let dir_input = self.inputs.as_ref().map(|i| i.download_dir.clone());
         let host_input = self.inputs.as_ref().map(|i| i.proxy_host.clone());
         let port_input = self.inputs.as_ref().map(|i| i.proxy_port.clone());
+        let ua_input = self.inputs.as_ref().map(|i| i.user_agent.clone());
 
         let current_version = platform::app_version().to_string();
         let latest = self
@@ -444,6 +464,8 @@ impl Render for SettingsView {
                         .child(self.render_row("proxy_host", input_box(host_input, p)))
                         .child(self.render_row("proxy_port", input_box(port_input, p)))
                     })
+                    // User-Agent 紧跟在代理配置下方（留空使用默认 UA）
+                    .child(self.render_row("settings_user_agent", input_box(ua_input, p)))
                     // ---- 更新 ----
                     .child(section_title(i18n::tr("settings_update", lang), p))
                     .child(self.render_toggle(
@@ -468,16 +490,19 @@ impl Render for SettingsView {
                     .child(section_title(i18n::tr("settings_about", lang), p))
                     .child(
                         div().flex().items_center().gap_3().px_4().py_3()
+                            // 应用图标：把内嵌 PNG 落到数据目录后用绝对路径加载，
+                            // 避免依赖进程工作目录
                             .child(
                                 div()
                                     .size(px(40.))
+                                    .flex_none()
                                     .rounded_md()
-                                    .bg(p.accent)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_color(gpui_kit::white())
-                                    .child("S"),
+                                    .overflow_hidden()
+                                    .child(
+                                        gpui_kit::img(platform::app_icon_path())
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    ),
                             )
                             .child(
                                 div().flex().flex_col()
@@ -487,17 +512,17 @@ impl Render for SettingsView {
                                             .flex()
                                             .gap_2()
                                             .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("about_author", lang))))
-                                            .child(div().text_color(p.text).child("senano"))
+                                            .child(div().text_color(p.text).child(ABOUT_AUTHOR))
                                             .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("about_homepage", lang))))
                                             .child(
                                                 div()
                                                     .id("about-homepage")
                                                     .text_color(p.accent)
                                                     .cursor_pointer()
-                                                    .child("https://example.com")
+                                                    .child(ABOUT_HOMEPAGE)
                                                     .on_click(move |_, _, cx| {
                                                         homepage_view.update(cx, |_, _| {
-                                                            let _ = platform::open_url("https://example.com");
+                                                            let _ = platform::open_url(ABOUT_HOMEPAGE);
                                                         })
                                                     }),
                                             ),

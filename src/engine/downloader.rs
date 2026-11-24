@@ -14,8 +14,8 @@ use reqwest::blocking::Client;
 use reqwest::header::{ACCEPT_RANGES, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 
 use super::retry;
-use super::CHUNK_BUFFER_SIZE;
-use crate::store::db::{APP_NAME, Database};
+use super::{CHUNK_BUFFER_SIZE, HttpOptions};
+use crate::store::db::Database;
 
 // ---------- 探测 ----------
 
@@ -31,13 +31,13 @@ pub struct ProbeResult {
 }
 
 /// 构造 HTTP 客户端（超时、UA、代理）。
-pub fn build_client(proxy: Option<reqwest::Proxy>) -> Result<Client> {
+pub fn build_client(http: &HttpOptions) -> Result<Client> {
     let mut builder = Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .timeout(Duration::from_secs(60))
-        .user_agent(format!("{}/{}", APP_NAME, env!("CARGO_PKG_VERSION")))
+        .user_agent(http.resolved_user_agent())
         .redirect(reqwest::redirect::Policy::limited(10));
-    if let Some(p) = proxy {
+    if let Some(p) = http.proxy.clone() {
         builder = builder.proxy(p);
     }
     builder.build().context("构造 HTTP 客户端失败")
@@ -92,8 +92,8 @@ pub fn file_name_from_url(url: &str) -> Option<String> {
 }
 
 /// 探测链接：HEAD（失败或无大小时回退 GET Range 0-0）获取大小、Range 支持与文件名。
-pub fn probe(url: &str, proxy: Option<reqwest::Proxy>) -> Result<ProbeResult> {
-    let client = build_client(proxy)?;
+pub fn probe(url: &str, http: HttpOptions) -> Result<ProbeResult> {
+    let client = build_client(&http)?;
     let parsed = url::Url::parse(url).context("链接格式无效")?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
@@ -237,16 +237,21 @@ pub fn download_chunk(
     stop: Arc<AtomicBool>,
     offset: Arc<AtomicU64>,
     downloaded: Arc<AtomicU64>,
-    proxy: Option<reqwest::Proxy>,
+    http: HttpOptions,
     db: Arc<Database>,
 ) -> ChunkResult {
-    let pos = start_offset;
+    let mut pos = start_offset;
+    // 该块在暂停/上次运行中已经下完（偏移到达 end+1）：直接完成，不再发请求。
+    // 否则会拼出 start>end 的非法 Range（如 bytes=100-99），服务器返回 501/416。
+    if chunk_complete(&spec, pos) {
+        return ChunkResult::Done;
+    }
     let mut retry_count = 0u32;
     let result = loop {
         if stop.load(Ordering::Relaxed) {
             break ChunkResult::Stopped;
         }
-        match stream_once(url, part_path, &spec, pos, &stop, &offset, &downloaded, proxy.clone())
+        match stream_once(url, part_path, &spec, pos, &stop, &offset, &downloaded, http.clone())
         {
             Ok(Outcome::Done) => break ChunkResult::Done,
             Ok(Outcome::Interrupted) => break ChunkResult::Stopped,
@@ -267,6 +272,11 @@ pub fn download_chunk(
                     if stopped {
                         break ChunkResult::Stopped;
                     }
+                    // 重试从已写入位置继续，避免重复下载与进度重复计数
+                    pos = offset.load(Ordering::Relaxed);
+                    if chunk_complete(&spec, pos) {
+                        break ChunkResult::Done;
+                    }
                     retry_count += 1;
                 } else {
                     break ChunkResult::Failed(e.message);
@@ -274,9 +284,15 @@ pub fn download_chunk(
             }
         }
     };
-    // 退出前把当前偏移写库（断点续传）
-    let _ = db.update_chunk_offset(task_id, spec.index as i64, pos as i64);
+    // 退出前把当前偏移写库（断点续传）；以原子偏移为准（重试可能已推进）
+    let final_offset = offset.load(Ordering::Relaxed);
+    let _ = db.update_chunk_offset(task_id, spec.index as i64, final_offset as i64);
     result
+}
+
+/// 该块是否已下载完成：已知末尾时，偏移已越过 end 即已完成。
+fn chunk_complete(spec: &ChunkSpec, pos: u64) -> bool {
+    matches!(spec.end, Some(end) if pos > end)
 }
 
 enum Outcome {
@@ -310,12 +326,17 @@ fn stream_once(
     stop: &AtomicBool,
     offset: &AtomicU64,
     downloaded: &AtomicU64,
-    proxy: Option<reqwest::Proxy>,
+    http: HttpOptions,
 ) -> std::result::Result<Outcome, ChunkError> {
-    let client = build_client(proxy).map_err(|e| ChunkError {
+    let client = build_client(&http).map_err(|e| ChunkError {
         retryable: false,
         message: e.to_string(),
     })?;
+
+    // 防御：已完成的块不应再构造 Range 请求
+    if chunk_complete(spec, pos) {
+        return Ok(Outcome::Done);
+    }
 
     let range_header = match spec.end {
         Some(end) => format!("bytes={pos}-{end}"),

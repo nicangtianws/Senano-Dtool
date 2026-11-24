@@ -7,12 +7,21 @@ pub mod task_manager;
 use std::sync::{Arc, Mutex};
 
 use crate::engine::scheduler::SchedulerHandle;
+use crate::engine::HttpOptions;
 use crate::platform::tray::Tray;
 use crate::store::db::Database;
 
 pub use settings::{Settings, SettingsService};
 
-/// 按设置构建代理（设计文档 4.3.7，底部开关与代理模式联动）。
+/// 按设置构建 HTTP 客户端参数（代理 + User-Agent，设计文档 4.3.7）。
+pub fn build_http_options(settings: &Settings) -> HttpOptions {
+    HttpOptions {
+        proxy: build_proxy(settings),
+        user_agent: settings.user_agent.clone(),
+    }
+}
+
+/// 按设置构建代理（底部开关与代理模式联动）。
 pub fn build_proxy(settings: &Settings) -> Option<reqwest::Proxy> {
     if !settings.proxy_enabled {
         return None;

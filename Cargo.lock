@@ -6446,6 +6446,7 @@ dependencies = [
  "anyhow",
  "auto-launch",
  "dirs 7.0.0",
+ "embed-resource",
  "env_logger",
  "gpui-kit",
  "log",

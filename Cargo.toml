@@ -3,6 +3,9 @@ name = "senano-gpui-dltool-ai"
 version = "0.1.0"
 edition = "2024"
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [dependencies]
 anyhow = "1.0.104"
 auto-launch = "0.6.0"

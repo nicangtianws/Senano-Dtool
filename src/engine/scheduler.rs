@@ -12,7 +12,7 @@ use crate::store::db::{Database, TaskRecord};
 
 use super::downloader::{self, ChunkResult, ChunkSpec};
 use super::speed_meter::SpeedMeter;
-use super::{DB_FLUSH_INTERVAL, MAX_CONCURRENT_TASKS, ProxyProvider, UI_TICK};
+use super::{DB_FLUSH_INTERVAL, HttpOptionsProvider, MAX_CONCURRENT_TASKS, UI_TICK};
 
 /// 引擎命令（UI/业务层下发）。
 #[derive(Debug, Clone)]
@@ -97,7 +97,7 @@ struct ChunkMsg {
 pub struct Scheduler {
     rx: Receiver<Command>,
     db: Arc<Database>,
-    proxy: Arc<ProxyProvider>,
+    http: Arc<HttpOptionsProvider>,
     events: smol::channel::Sender<AppEvent>,
     active: HashMap<i64, ActiveTask>,
     waiting: VecDeque<i64>,
@@ -110,7 +110,7 @@ impl Scheduler {
     /// 启动调度线程：启动恢复时统一将未完成任务置为 paused（决策 D-02）。
     pub fn spawn(
         db: Arc<Database>,
-        proxy: Arc<ProxyProvider>,
+        http: Arc<HttpOptionsProvider>,
         events: smol::channel::Sender<AppEvent>,
     ) -> (SchedulerHandle, JoinHandle<()>) {
         let (tx, rx) = mpsc::channel();
@@ -123,7 +123,7 @@ impl Scheduler {
                 let mut scheduler = Scheduler {
                     rx,
                     db,
-                    proxy,
+                    http,
                     events,
                     active: HashMap::new(),
                     waiting: VecDeque::new(),
@@ -228,7 +228,7 @@ impl Scheduler {
         // 大小未知（探测失败或旧任务，total_size=-1）时启动前重新探测：
         // 否则下载中进度条与百分比永远为 0（仅速度在变）。
         if task.total_size <= 0 {
-            if let Ok(probe) = downloader::probe(&task.url, (self.proxy)()) {
+            if let Ok(probe) = downloader::probe(&task.url, (self.http)()) {
                 if let Some(size) = probe.size.filter(|&s| s > 0) {
                     task.total_size = size as i64;
                     let _ = self.db.update_task_total_size(id, task.total_size);
@@ -250,7 +250,7 @@ impl Scheduler {
             chunks = self.db.load_chunks(id).unwrap_or_default();
         }
 
-        let proxy = (self.proxy)();
+        let http = (self.http)();
         let max_offset = chunks
             .iter()
             .map(|c| c.current_offset.max(0) as u64)
@@ -294,7 +294,7 @@ impl Scheduler {
             let db = self.db.clone();
             let part_path = part_path.clone();
             let url = task.url.clone();
-            let proxy = proxy.clone();
+            let http = http.clone();
             let tx = msg_tx.clone();
             let handle = thread::Builder::new()
                 .name(format!("dl-{}-{}", id, spec.index))
@@ -308,7 +308,7 @@ impl Scheduler {
                         stop,
                         offset,
                         downloaded,
-                        proxy,
+                        http,
                         db,
                     );
                     let _ = tx.send(ChunkMsg { result: result.clone() });
@@ -521,6 +521,29 @@ impl Scheduler {
         self.join_handles(&mut at);
         let downloaded = at.downloaded.load(Ordering::Relaxed);
         let elapsed = at.elapsed_ms + at.last_tick.elapsed().as_millis() as i64;
+
+        // 完整性校验：已知总大小时 .part 必须写满才能改名。
+        // 否则（分块偏移已到末尾但文件未写全）会产出残缺成品，
+        // 这里拒绝完成、删除临时文件并重置进度，让重试从零重新下载。
+        if at.task.total_size > 0 {
+            let part_path = std::path::Path::new(&at.task.save_dir)
+                .join(format!("{}.part", at.task.file_name));
+            let len = std::fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+            if len != at.task.total_size as u64 {
+                let _ = std::fs::remove_file(&part_path);
+                let _ = self.db.clear_chunks(id);
+                let _ = self.db.update_task_progress(id, 0, elapsed);
+                self.mark_failed(
+                    id,
+                    format!(
+                        "文件大小校验失败: 期望 {} 字节，实际 {} 字节，已重置进度，请重试",
+                        at.task.total_size, len
+                    ),
+                );
+                self.refill();
+                return;
+            }
+        }
 
         match downloader::finalize_file(&at.task.save_dir, &at.task.file_name) {
             Ok(()) => {

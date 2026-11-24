@@ -24,5 +24,25 @@ pub const CHUNK_BUFFER_SIZE: usize = 64 * 1024;
 /// 每块最大重试次数（设计文档 4.3.5）。
 pub const MAX_RETRIES: u32 = 3;
 
-/// 代理提供者：由业务层注入（平台层系统代理读取在业务层完成）。
-pub type ProxyProvider = dyn Fn() -> Option<reqwest::Proxy> + Send + Sync;
+/// HTTP 客户端参数：代理与自定义 User-Agent（由业务层按当前设置注入）。
+#[derive(Clone, Default)]
+pub struct HttpOptions {
+    pub proxy: Option<reqwest::Proxy>,
+    /// 自定义 User-Agent；为空表示使用默认值（应用名/版本）
+    pub user_agent: String,
+}
+
+impl HttpOptions {
+    /// 实际发送的 User-Agent（未配置时回退到默认值）。
+    pub fn resolved_user_agent(&self) -> String {
+        let ua = self.user_agent.trim();
+        if ua.is_empty() {
+            format!("{}/{}", crate::store::db::APP_NAME, env!("CARGO_PKG_VERSION"))
+        } else {
+            ua.to_string()
+        }
+    }
+}
+
+/// HTTP 参数提供者：每次执行时读取最新设置（运行中修改代理/UA 立即生效）。
+pub type HttpOptionsProvider = dyn Fn() -> HttpOptions + Send + Sync;

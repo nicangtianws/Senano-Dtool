@@ -28,6 +28,8 @@ pub struct Settings {
     pub proxy_port: u16,
     /// 底部快捷开关：是否启用代理
     pub proxy_enabled: bool,
+    /// 自定义 User-Agent（空字符串表示使用默认 UA）
+    pub user_agent: String,
     /// 开机自启
     pub auto_start: bool,
     /// 自动检查更新
@@ -46,6 +48,7 @@ impl Default for Settings {
             proxy_host: String::new(),
             proxy_port: 0,
             proxy_enabled: true,
+            user_agent: String::new(),
             auto_start: false,
             check_update: false,
         }
@@ -93,6 +96,9 @@ impl Settings {
         if let Some(v) = db.get_setting("proxy_enabled")? {
             settings.proxy_enabled = parse_bool(&v, settings.proxy_enabled);
         }
+        if let Some(v) = db.get_setting("user_agent")? {
+            settings.user_agent = v;
+        }
         if let Some(v) = db.get_setting("auto_start")? {
             settings.auto_start = parse_bool(&v, settings.auto_start);
         }
@@ -114,6 +120,7 @@ impl Settings {
         db.set_setting("proxy_host", &self.proxy_host)?;
         db.set_setting("proxy_port", &self.proxy_port.to_string())?;
         db.set_setting("proxy_enabled", &self.proxy_enabled.to_string())?;
+        db.set_setting("user_agent", &self.user_agent)?;
         db.set_setting("auto_start", &self.auto_start.to_string())?;
         db.set_setting("check_update", &self.check_update.to_string())?;
         Ok(())

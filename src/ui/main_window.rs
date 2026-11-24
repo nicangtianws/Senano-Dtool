@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::Result;
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::component::table::{DataTable, TableState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Size, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -216,23 +217,9 @@ impl MainView {
         if let Some(handle) = &self.window_handle {
             if handle.window_id() == id {
                 self.window_handle = None;
-                // 主窗口关闭：驻留后台（FR-47），弹通知提示找回方式——
-                // 任务栏自动隐藏/全屏应用下托盘图标不可见，通知是可靠入口。
-                cx.show_system_notification(SystemNotification {
-                    tag: "minimized-to-tray".into(),
-                    title: i18n::tr("notify_title", self.lang).into(),
-                    body: i18n::tr("notify_body", self.lang).into(),
-                    actions: vec![
-                        SystemNotificationAction {
-                            id: "open".into(),
-                            label: i18n::tr("notify_open", self.lang).into(),
-                        },
-                        SystemNotificationAction {
-                            id: "quit".into(),
-                            label: i18n::tr("notify_quit", self.lang).into(),
-                        },
-                    ],
-                });
+                // 关闭主窗口：静默驻留后台（FR-47），不弹任何系统通知。
+                // 找回入口：托盘图标左键 / 托盘菜单“打开主界面” / 桌面快捷方式（单实例激活）。
+                log::info!("主窗口已关闭，静默驻留后台");
                 cx.notify();
             }
         }
@@ -860,8 +847,6 @@ impl MainView {
         let exists = file_path.exists();
         let status = crate::app::events::TaskStatus::from_str(&task.status);
         let view = cx.entity();
-        let open_view = view.clone();
-        let reveal_view = view.clone();
         let retry_view = view.clone();
         let close_view = view.clone();
         let copy_name_view = view.clone();
@@ -881,6 +866,7 @@ impl MainView {
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.))
                     .flex()
                     .flex_col()
                     .gap_1()
@@ -889,7 +875,7 @@ impl MainView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_color(p.text_muted).child(i18n::tr("detail_title", lang)))
+                            .child(div().flex_none().text_color(p.text_muted).child(i18n::tr("detail_title", lang)))
                             .child(div().flex_1())
                             .child(
                                 div()
@@ -907,87 +893,85 @@ impl MainView {
                     )
                     .child(
                         div().flex().items_center().gap_2()
-                            .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_name", lang))))
-                            .child(
-                                div()
-                                    .id(("detail-open", task.id as usize))
-                                    .truncate()
-                                    .cursor_pointer()
-                                    .text_color(if exists { p.accent } else { p.text_muted })
-                                    .child(task.file_name.clone())
-                                    .on_click(move |_, _, cx| {
-                                        let path = file_path.clone();
-                                        open_view.update(cx, |_, _| {
-                                            let _ = crate::platform::open_path(&path);
-                                        })
-                                    }),
-                            )
+                            .child(div().flex_none().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_name", lang))))
+                            .child(tooltip_value(
+                                format!("detail-open-{}", task.id),
+                                task.file_name.clone(),
+                                if exists { p.accent } else { p.text_muted },
+                                true,
+                                move |_, _, _| {
+                                    let path = file_path.clone();
+                                    let _ = crate::platform::open_path(&path);
+                                },
+                            ))
                             .child(copy_button("detail-name", task.file_name.clone(), p, move |_, _, cx| {
                                 copy_name_view.update(cx, |this, cx| this.on_copied("name", cx))
                             }))
                             .when(self.copied_hint == Some("name"), |d| {
-                                d.child(div().text_color(p.success).child(i18n::tr("copied", lang)))
+                                d.child(div().flex_none().text_color(p.success).child(i18n::tr("copied", lang)))
                             })
-                            .child(div().text_color(p.text_muted).child(i18n::format_size(task.total_size))),
+                            .child(div().flex_none().text_color(p.text_muted).child(i18n::format_size(task.total_size))),
                     )
                     .child(
                         div().flex().items_center().gap_2()
-                            .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_url", lang))))
-                            .child(div().truncate().flex_1().text_color(p.text_muted).child(task.url.clone()))
+                            .child(div().flex_none().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_url", lang))))
+                            .child(tooltip_value(
+                                format!("detail-url-{}", task.id),
+                                task.url.clone(),
+                                p.text_muted,
+                                false,
+                                |_, _, _| {},
+                            ))
                             .child(copy_button("detail-url", task.url.clone(), p, move |_, _, cx| {
                                 copy_url_view.update(cx, |this, cx| this.on_copied("url", cx))
                             }))
                             .when(self.copied_hint == Some("url"), |d| {
-                                d.child(div().text_color(p.success).child(i18n::tr("copied", lang)))
+                                d.child(div().flex_none().text_color(p.success).child(i18n::tr("copied", lang)))
                             }),
                     )
                     .child(
                         div().flex().items_center().gap_2()
-                            .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_path", lang))))
-                            .child(
-                                div()
-                                    .id(("detail-reveal", task.id as usize))
-                                    .truncate()
-                                    .flex_1()
-                                    .cursor_pointer()
-                                    .text_color(p.accent)
-                                    .child(task.save_dir.clone())
-                                    .on_click(move |_, _, cx| {
-                                        let path = reveal_path.clone();
-                                        reveal_view.update(cx, |_, _| {
-                                            let _ = crate::platform::reveal_in_explorer(&path);
-                                        })
-                                    }),
-                            )
+                            .child(div().flex_none().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_path", lang))))
+                            .child(tooltip_value(
+                                format!("detail-reveal-{}", task.id),
+                                task.save_dir.clone(),
+                                p.accent,
+                                true,
+                                move |_, _, _| {
+                                    let path = reveal_path.clone();
+                                    let _ = crate::platform::reveal_in_explorer(&path);
+                                },
+                            ))
                             .child(copy_button("detail-dir", task.save_dir.clone(), p, move |_, _, cx| {
                                 copy_dir_view.update(cx, |this, cx| this.on_copied("dir", cx))
                             }))
                             .when(self.copied_hint == Some("dir"), |d| {
-                                d.child(div().text_color(p.success).child(i18n::tr("copied", lang)))
+                                d.child(div().flex_none().text_color(p.success).child(i18n::tr("copied", lang)))
                             }),
                     ),
             )
             .child(
                 div()
-                    .w(px(220.))
+                    .min_w(px(240.))
                     .flex_none()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().flex().gap_2().child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_created", lang)))).child(div().text_color(p.text).child(task.created_at.clone())))
+                    .child(div().flex().gap_2().child(div().flex_none().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_created", lang)))).child(div().truncate().text_color(p.text).child(task.created_at.clone())))
                     .child(
                         div().flex().gap_2()
-                            .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_file_status", lang))))
+                            .child(div().flex_none().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_file_status", lang))))
                             .child(
                                 div()
+                                    .truncate()
                                     .text_color(if exists { p.success } else { p.danger })
                                     .child(i18n::tr(if exists { "file_exists" } else { "file_missing" }, lang)),
                             ),
                     )
                     .child(
                         div().flex().gap_2().items_center()
-                            .child(div().text_color(p.text_muted).child(i18n::tr("status_paused", lang).to_string() + ":"))
-                            .child(div().text_color(p.text).child(i18n::tr(
+                            .child(div().flex_none().text_color(p.text_muted).child(i18n::tr("status_paused", lang).to_string() + ":"))
+                            .child(div().truncate().text_color(p.text).child(i18n::tr(
                                 match status {
                                     crate::app::events::TaskStatus::Waiting => "status_waiting",
                                     crate::app::events::TaskStatus::Downloading => "status_downloading",
@@ -1001,9 +985,9 @@ impl MainView {
                     .when(
                         status == crate::app::events::TaskStatus::Failed,
                         |d| {
-                            d.child(button(i18n::tr("action_retry", lang), p, move |_, _, cx| {
+                            d.child(div().flex().child(button(i18n::tr("action_retry", lang), p, move |_, _, cx| {
                                 retry_view.update(cx, |this, _| this.scheduler.retry(id))
-                            }))
+                            })))
                         },
                     ),
             )
@@ -1368,6 +1352,46 @@ fn button(
         .active(|s| s.opacity(0.8))
         .child(label)
         .on_click(on_click)
+}
+
+/// 详情面板长文本字段：单行截断，悬停时用 tooltip 显示完整内容。
+fn tooltip_value(
+    id: String,
+    text: String,
+    color: Rgba,
+    clickable: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let tip = wrap_tooltip_text(&text);
+    div()
+        .id(id)
+        .min_w(px(0.))
+        .flex_1()
+        .truncate()
+        .text_color(color)
+        .when(clickable, |d| d.cursor_pointer())
+        .child(text)
+        .on_click(on_click)
+        .tooltip(move |window, cx| {
+            // 自定义内容：固定宽度 + 预先按字符断行，保证超长 URL/路径完整可见
+            let text = tip.clone();
+            Tooltip::element(move |_, _| div().w(px(560.)).text_sm().child(text.clone()))
+                .build(window, cx)
+        })
+}
+
+/// tooltip 换行：超长 URL/路径没有空格，按固定字符数插入换行，
+/// 避免整个 tooltip 被单行撑出屏幕。
+fn wrap_tooltip_text(text: &str) -> String {
+    const PER_LINE: usize = 80;
+    let mut out = String::with_capacity(text.len() + text.len() / PER_LINE + 1);
+    for (i, ch) in text.chars().enumerate() {
+        if i > 0 && i % PER_LINE == 0 {
+            out.push('\n');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// 复制到剪贴板的小图标按钮。

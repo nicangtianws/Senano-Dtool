@@ -8,12 +8,13 @@ use anyhow::{anyhow, Result};
 
 use crate::engine::downloader::{self, ProbeResult};
 use crate::engine::scheduler::SchedulerHandle;
+use crate::engine::{HttpOptions, HttpOptionsProvider};
 use crate::store::db::{Database, TaskRecord, TaskSort};
 
 use super::settings::Settings;
 
 /// 校验下载链接并返回探测结果（新增弹窗"解析"复用）。
-pub fn parse_url(url: &str, proxy: Option<reqwest::Proxy>) -> Result<ProbeResult> {
+pub fn parse_url(url: &str, http: HttpOptions) -> Result<ProbeResult> {
     if url.trim().is_empty() {
         return Err(anyhow!("请输入下载链接"));
     }
@@ -22,7 +23,7 @@ pub fn parse_url(url: &str, proxy: Option<reqwest::Proxy>) -> Result<ProbeResult
     if scheme != "http" && scheme != "https" {
         return Err(anyhow!("仅支持 http/https 协议"));
     }
-    downloader::probe(url.trim(), proxy)
+    downloader::probe(url.trim(), http)
 }
 
 /// 任务管理：UI 与引擎、存储之间的粘合层。
@@ -31,7 +32,7 @@ pub struct TaskManager {
     db: Arc<Database>,
     scheduler: SchedulerHandle,
     settings: Arc<RwLock<Settings>>,
-    proxy_provider: Arc<dyn Fn() -> Option<reqwest::Proxy> + Send + Sync>,
+    http_provider: Arc<HttpOptionsProvider>,
 }
 
 impl TaskManager {
@@ -39,13 +40,13 @@ impl TaskManager {
         db: Arc<Database>,
         scheduler: SchedulerHandle,
         settings: Arc<RwLock<Settings>>,
-        proxy_provider: Arc<dyn Fn() -> Option<reqwest::Proxy> + Send + Sync>,
+        http_provider: Arc<HttpOptionsProvider>,
     ) -> Self {
         Self {
             db,
             scheduler,
             settings,
-            proxy_provider,
+            http_provider,
         }
     }
 
@@ -78,10 +79,10 @@ impl TaskManager {
         Ok(id)
     }
 
-    /// 链接解析（使用当前代理设置）。
+    /// 链接解析（使用当前代理与 User-Agent 设置）。
     pub fn parse_url_with_settings(&self, url: &str) -> Result<ProbeResult> {
-        let proxy = (self.proxy_provider)();
-        parse_url(url, proxy)
+        let http = (self.http_provider)();
+        parse_url(url, http)
     }
 
     /// 刷新任务列表（搜索 + 排序，FR-13~FR-16）。

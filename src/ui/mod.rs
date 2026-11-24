@@ -94,21 +94,6 @@ pub fn run(shared: SharedState, minimized: bool) {
         })
         .detach();
 
-        // 关窗通知按钮回调：打开主窗口 / 退出应用
-        {
-            let mv = main_view.clone();
-            let scheduler = shared.scheduler.clone();
-            cx.on_system_notification_response(move |response, cx| {
-                if response.tag == "minimized-to-tray" {
-                    match response.action_id.as_deref() {
-                        Some("open") => MainView::ensure_window(cx, &mv),
-                        Some("quit") => scheduler.shutdown(),
-                        _ => {}
-                    }
-                }
-            });
-        }
-
         // 引擎事件循环
         {
             let mv = main_view.clone();

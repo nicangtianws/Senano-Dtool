@@ -10,10 +10,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::migration;
 
 /// 应用名（暂定，对应需求文档 T-01）。
-pub const APP_NAME: &str = "senano-dltool";
+pub const APP_NAME: &str = "Senano Dtool";
 
 /// 数据库文件名。
 const DB_FILE: &str = "data.db";
+
+/// 历史应用目录名（APP_NAME 改动前的旧目录）。
+/// 首次在新目录启动时，若旧目录存在数据库则自动复制一次，避免丢任务/设置。
+const LEGACY_APP_NAMES: &[&str] = &["senano-dltool"];
 
 /// 任务排序方式（需求 FR-15）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,8 +345,44 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// 打开默认数据目录下的数据库。
+/// 打开默认数据目录下的数据库（首次启动时自动从旧应用目录迁移）。
 pub fn open_default() -> Result<Database> {
     let dir = data_dir()?;
-    Database::open(&dir.join(DB_FILE))
+    let path = dir.join(DB_FILE);
+    if !path.exists() {
+        migrate_legacy_database(&dir);
+    }
+    Database::open(&path)
+}
+
+/// 从旧应用目录复制数据库（含 WAL/SHM）到新目录。
+///
+/// 仅在旧库存在、新库不存在时执行；旧目录保留不删，以便回滚。
+fn migrate_legacy_database(new_dir: &Path) {
+    let Some(base) = dirs::data_dir() else {
+        return;
+    };
+    for legacy in LEGACY_APP_NAMES {
+        let old_dir = base.join(legacy);
+        if !old_dir.join(DB_FILE).exists() {
+            continue;
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            let from = old_dir.join(format!("{DB_FILE}{suffix}"));
+            if !from.exists() {
+                continue;
+            }
+            let to = new_dir.join(format!("{DB_FILE}{suffix}"));
+            if let Err(e) = fs::copy(&from, &to) {
+                log::warn!("迁移旧数据失败 {}: {e}", from.display());
+                return;
+            }
+        }
+        log::info!(
+            "已从旧数据目录迁移任务与设置: {} -> {}",
+            old_dir.display(),
+            new_dir.display()
+        );
+        return;
+    }
 }

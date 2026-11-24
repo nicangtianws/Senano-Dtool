@@ -58,18 +58,19 @@ fn main() -> Result<()> {
 
     // 4. 启动下载引擎调度线程（设计文档 5.1 步骤 4）
     let (events_tx, events_rx) = smol::channel::unbounded();
-    let proxy_provider: Arc<dyn Fn() -> Option<reqwest::Proxy> + Send + Sync> = {
+    let http_provider: Arc<engine::HttpOptionsProvider> = {
         let settings = settings_service.settings.clone();
-        Arc::new(move || app::build_proxy(&settings.read().unwrap()))
+        Arc::new(move || app::build_http_options(&settings.read().unwrap()))
     };
-    let (scheduler, scheduler_thread) = engine::Scheduler::spawn(db.clone(), proxy_provider.clone(), events_tx);
+    let (scheduler, scheduler_thread) =
+        engine::Scheduler::spawn(db.clone(), http_provider.clone(), events_tx);
 
     // 5. 任务管理（业务层粘合）
     let tasks = app::task_manager::TaskManager::new(
         db.clone(),
         scheduler.clone(),
         settings_service.settings.clone(),
-        proxy_provider,
+        http_provider,
     );
 
     // 6. 系统托盘（设计文档 5.1 步骤 5；语言取当前设置）

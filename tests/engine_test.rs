@@ -17,6 +17,8 @@ use senano_gpui_dltool_ai::app::events::{AppEvent, TaskStatus};
 use senano_gpui_dltool_ai::app::settings::SettingsService;
 use senano_gpui_dltool_ai::app::task_manager::TaskManager;
 use senano_gpui_dltool_ai::engine::Scheduler;
+use senano_gpui_dltool_ai::engine::HttpOptions;
+use senano_gpui_dltool_ai::engine::downloader::{ChunkResult, ChunkSpec};
 use senano_gpui_dltool_ai::store::db::Database;
 
 /// 简易测试服务器：支持 HEAD/GET + Range（bytes=a-b / bytes=a-）。
@@ -33,6 +35,8 @@ struct ServerState {
     fail_after: Mutex<std::collections::HashMap<String, u32>>,
     /// 每块写入间隔（ms，用于模拟慢速服务器）
     throttle_ms: AtomicU64,
+    /// 已接受请求数（断言“不应再发请求”用）
+    requests: std::sync::atomic::AtomicUsize,
 }
 
 impl TestServer {
@@ -45,6 +49,7 @@ impl TestServer {
             file,
             fail_after: Mutex::new(std::collections::HashMap::new()),
             throttle_ms: AtomicU64::new(0),
+            requests: std::sync::atomic::AtomicUsize::new(0),
         });
 
         let stop2 = stop.clone();
@@ -53,6 +58,9 @@ impl TestServer {
             while !stop2.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        state2
+                            .requests
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         // Windows 上 accept 出的 socket 继承 listener 的非阻塞模式，显式改回阻塞
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_nodelay(true);
@@ -77,6 +85,11 @@ impl TestServer {
 
     fn url(&self, path: &str) -> String {
         format!("http://127.0.0.1:{}{path}", self.port)
+    }
+
+    /// 已接受的总请求数（用于断言恢复时未再发请求）。
+    fn request_count(&self) -> usize {
+        self.state.requests.load(Ordering::Relaxed)
     }
 
     /// 注册路径：接下来 `times` 次请求在发送 100KB 后强制断连。
@@ -239,6 +252,7 @@ fn make_file(size: usize) -> Vec<u8> {
 /// 测试环境：临时数据库 + 引擎 + 事件接收。
 struct TestEnv {
     _temp_dir: PathBuf,
+    db: Arc<Database>,
     tasks: TaskManager,
     events: smol::channel::Receiver<AppEvent>,
     _thread: std::thread::JoinHandle<()>,
@@ -253,11 +267,13 @@ impl TestEnv {
         let db = Arc::new(Database::open(&dir.join("test.db")).unwrap());
         let settings = SettingsService::new(db.clone()).unwrap();
         let (events_tx, events_rx) = smol::channel::unbounded();
-        let proxy: Arc<dyn Fn() -> Option<reqwest::Proxy> + Send + Sync> = Arc::new(|| None);
+        let proxy: Arc<dyn Fn() -> HttpOptions + Send + Sync> =
+            Arc::new(|| HttpOptions::default());
         let (scheduler, thread) = Scheduler::spawn(db.clone(), proxy.clone(), events_tx);
-        let tasks = TaskManager::new(db, scheduler.clone(), settings.settings.clone(), proxy);
+        let tasks = TaskManager::new(db.clone(), scheduler.clone(), settings.settings.clone(), proxy);
         Self {
             _temp_dir: dir,
+            db,
             tasks,
             events: events_rx,
             _thread: thread,
@@ -453,4 +469,127 @@ fn test_scheduler_thread_exits_after_shutdown() {
         rx.recv_timeout(Duration::from_secs(5)).is_ok(),
         "调度线程在 Shutdown 后 5s 内未退出"
     );
+}
+
+/// 测试 7：自定义 User-Agent 必须真实出现在请求头中（设置项生效链路）。
+#[test]
+fn test_custom_user_agent_is_sent() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let n = stream.read(&mut buf).unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nAccept-Ranges: bytes\r\n\r\nok")
+            .unwrap();
+        request
+    });
+
+    let http = HttpOptions {
+        proxy: None,
+        user_agent: "my-custom-agent/9.9".to_string(),
+    };
+    let _ = senano_gpui_dltool_ai::engine::downloader::probe(
+        &format!("http://{addr}/file.bin"),
+        http,
+    );
+
+    let request = handle.join().unwrap().to_ascii_lowercase();
+    assert!(
+        request.contains("user-agent: my-custom-agent/9.9"),
+        "请求头未携带自定义 UA: {request}"
+    );
+}
+
+/// 测试 8：已下完的分块（偏移 = end+1）恢复时不得再发请求，
+/// 否则会拼出 start>end 的非法 Range，被服务器拒绝（GitHub 返回 501）。
+#[test]
+fn test_complete_chunk_skips_http_request() {
+    let dir = std::env::temp_dir().join(format!("dltool-test-complete-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = Arc::new(Database::open(&dir.join("test.db")).unwrap());
+    let part_path = dir.join("file.bin.part");
+    std::fs::write(&part_path, vec![0u8; 100]).unwrap();
+
+    // 监听器：任何请求都会被拒绝（非阻塞 accept 证明没有连接进来）
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let spec = ChunkSpec {
+        index: 0,
+        start: 0,
+        end: Some(99),
+    };
+    let result = senano_gpui_dltool_ai::engine::downloader::download_chunk(
+        1,
+        &format!("http://{addr}/file.bin"),
+        &part_path,
+        spec,
+        100,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicU64::new(100)),
+        Arc::new(AtomicU64::new(100)),
+        HttpOptions::default(),
+        db,
+    );
+    assert!(
+        matches!(result, ChunkResult::Done),
+        "已完成的块应直接返回 Done"
+    );
+    assert!(listener.accept().is_err(), "已完成的块不应再发起 HTTP 请求");
+}
+
+/// 测试 9：暂停时所有分块其实已写满（偏移 = end+1）再恢复，必须直接完成，
+/// 不得再发请求（此前会拼出 start>end 的非法 Range，GitHub 返回 501 误判失败）。
+#[test]
+fn test_resume_when_all_chunks_already_written() {
+    let file = make_file(1024 * 1024);
+    let server = TestServer::start(file.clone());
+    server.throttle_ms(10);
+    let env = TestEnv::new("resume-complete");
+    let dir = env._temp_dir.clone();
+    let id = env
+        .tasks
+        .add_task(
+            &server.url("/file.bin"),
+            "written.bin",
+            &dir.display().to_string(),
+            4,
+            -1,
+        )
+        .unwrap();
+
+    assert!(env.wait_progress(id, 64 * 1024, Duration::from_secs(20)));
+    env.tasks.pause(id);
+    assert!(env.wait_status(id, TaskStatus::Paused, Duration::from_secs(10)));
+
+    // 模拟"暂停那一刻所有字节已写入"：.part 写满 + 分块偏移置为 end+1
+    std::fs::write(dir.join("written.bin.part"), &file).unwrap();
+    for chunk in env.db.load_chunks(id).unwrap() {
+        env.db
+            .update_chunk_offset(id, chunk.chunk_index, chunk.end_offset + 1)
+            .unwrap();
+    }
+    env.db
+        .update_task_progress(id, file.len() as i64, 0)
+        .unwrap();
+
+    let before = server.request_count();
+    env.tasks.resume(id);
+
+    assert!(
+        env.wait_status(id, TaskStatus::Completed, Duration::from_secs(15)),
+        "已写满的分块恢复后应直接完成"
+    );
+    assert_eq!(
+        server.request_count(),
+        before,
+        "已完成的块恢复时不应再发起 HTTP 请求"
+    );
+    let final_file = std::fs::read(dir.join("written.bin")).unwrap();
+    assert_eq!(hash(&final_file), hash(&file), "成品文件内容不一致");
 }
