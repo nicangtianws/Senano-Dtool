@@ -494,7 +494,7 @@ impl Render for SettingsView {
                             // 避免依赖进程工作目录
                             .child(
                                 div()
-                                    .size(px(40.))
+                                    .size(px(120.))
                                     .flex_none()
                                     .rounded_md()
                                     .overflow_hidden()
@@ -512,21 +512,26 @@ impl Render for SettingsView {
                                             .flex()
                                             .gap_2()
                                             .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("about_author", lang))))
-                                            .child(div().text_color(p.text).child(ABOUT_AUTHOR))
-                                            .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("about_homepage", lang))))
-                                            .child(
-                                                div()
-                                                    .id("about-homepage")
-                                                    .text_color(p.link)
-                                                    .cursor_pointer()
-                                                    .child(ABOUT_HOMEPAGE)
-                                                    .on_click(move |_, _, cx| {
-                                                        homepage_view.update(cx, |_, _| {
-                                                            let _ = platform::open_url(ABOUT_HOMEPAGE);
-                                                        })
-                                                    }),
-                                            ),
-                                    ),
+                                            .child(div().text_color(p.text).child(ABOUT_AUTHOR)),
+                                    )
+                                    .child(
+                                       div()
+                                          .flex()
+                                          .gap_2()
+                                          .child(div().text_color(p.text_muted).child(format!("{}:", i18n::tr("about_homepage", lang))))
+                                          .child(
+                                              div()
+                                                  .id("about-homepage")
+                                                  .text_color(p.link)
+                                                  .cursor_pointer()
+                                                  .child(ABOUT_HOMEPAGE)
+                                                  .on_click(move |_, _, cx| {
+                                                      homepage_view.update(cx, |_, _| {
+                                                          let _ = platform::open_url(ABOUT_HOMEPAGE);
+                                                      })
+                                                  }),
+                                          ),
+                                    )
                             ),
                     ),
             )
