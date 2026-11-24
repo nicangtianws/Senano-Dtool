@@ -264,7 +264,7 @@ impl SettingsView {
                 .border_1()
                 .border_color(p.border)
                 .rounded_sm()
-                .when(checked, |d| d.bg(p.accent))
+                .when(checked, |d| d.bg(p.primary))
                 .cursor_pointer()
                 .on_click(on_click),
         )
@@ -324,12 +324,12 @@ impl SettingsView {
                                 .flex_none()
                                 .rounded_full()
                                 .border_1()
-                                .border_color(if selected { p.accent } else { p.border })
+                                .border_color(if selected { p.primary } else { p.border })
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .when(selected, |d| {
-                                    d.child(div().size(px(7.)).rounded_full().bg(p.accent))
+                                    d.child(div().size(px(7.)).rounded_full().bg(p.primary))
                                 }),
                         )
                         .child(div().text_color(p.text).child(i18n::tr(text, lang)))
@@ -517,7 +517,7 @@ impl Render for SettingsView {
                                             .child(
                                                 div()
                                                     .id("about-homepage")
-                                                    .text_color(p.accent)
+                                                    .text_color(p.link)
                                                     .cursor_pointer()
                                                     .child(ABOUT_HOMEPAGE)
                                                     .on_click(move |_, _, cx| {

@@ -663,9 +663,10 @@ impl MainView {
             .child(
                 div()
                     .w(px(110.))
-                    .child(button(
+                    .child(filled_button(
                         format!("＋ {}", i18n::tr("toolbar_add", lang)),
-                        p,
+                        p.primary,
+                        p.on_primary,
                         move |_, _, cx| {
                             add_view.update(cx, |this, cx| this.on_add_clicked(cx))
                         },
@@ -674,9 +675,10 @@ impl MainView {
             .child(
                 div()
                     .w(px(110.))
-                    .child(button(
+                    .child(filled_button(
                         format!("✕ {}", i18n::tr("toolbar_delete", lang)),
-                        p,
+                        p.danger,
+                        p.on_danger,
                         move |_, _, cx| {
                             delete_view.update(cx, |this, cx| this.on_delete_clicked(cx))
                         },
@@ -897,7 +899,7 @@ impl MainView {
                             .child(tooltip_value(
                                 format!("detail-open-{}", task.id),
                                 task.file_name.clone(),
-                                if exists { p.accent } else { p.text_muted },
+                                if exists { p.link } else { p.text_muted },
                                 true,
                                 move |_, _, _| {
                                     let path = file_path.clone();
@@ -935,7 +937,7 @@ impl MainView {
                             .child(tooltip_value(
                                 format!("detail-reveal-{}", task.id),
                                 task.save_dir.clone(),
-                                p.accent,
+                                p.link,
                                 true,
                                 move |_, _, _| {
                                     let path = reveal_path.clone();
@@ -1016,7 +1018,7 @@ impl MainView {
                     .border_1()
                     .border_color(p.border)
                     .rounded_sm()
-                    .when(proxy_enabled, |d| d.bg(p.accent))
+                    .when(proxy_enabled, |d| d.bg(p.primary))
                     .cursor_pointer()
                     .on_click(move |_, _, cx| {
                         view.update(cx, |this, cx| this.on_proxy_toggle(cx))
@@ -1097,9 +1099,14 @@ impl MainView {
                         div().flex().items_center().gap_2()
                             .child(div().w(px(70.)).text_color(p.text_muted).child(format!("{}:", i18n::tr("add_url", lang))))
                             .child(input_box(url_input, p))
-                            .child(button(i18n::tr("add_parse", lang), p, move |_, _, cx| {
-                                parse_view.update(cx, |this, cx| this.on_parse_clicked(cx))
-                            })),
+                            .child(filled_button(
+                                i18n::tr("add_parse", lang),
+                                p.primary,
+                                p.on_primary,
+                                move |_, _, cx| {
+                                    parse_view.update(cx, |this, cx| this.on_parse_clicked(cx))
+                                },
+                            )),
                     )
                     .when(parsing || parse_status.is_some(), |d| {
                         d.child(
@@ -1178,9 +1185,14 @@ impl MainView {
                                 })
                             }))
                             .when(parsed, |d| {
-                                d.child(button(i18n::tr("add_confirm", lang), p, move |_, _, cx| {
-                                    confirm_view.update(cx, |this, cx| this.on_confirm_add(cx))
-                                }))
+                                d.child(filled_button(
+                                    i18n::tr("add_confirm", lang),
+                                    p.primary,
+                                    p.on_primary,
+                                    move |_, _, cx| {
+                                        confirm_view.update(cx, |this, cx| this.on_confirm_add(cx))
+                                    },
+                                ))
                             }),
                     ),
             )
@@ -1252,7 +1264,7 @@ impl MainView {
                                     .rounded_full()
                                     .border_1()
                                     .border_color(p.border)
-                                    .when(!with_files, |d| d.bg(p.accent)),
+                                    .when(!with_files, |d| d.bg(p.primary)),
                             )
                             .child(div().text_color(p.text).child(i18n::tr("delete_records_only", lang)))
                             .on_click(move |_, _, cx| {
@@ -1293,9 +1305,14 @@ impl MainView {
                                     cx.notify();
                                 })
                             }))
-                            .child(button(i18n::tr("delete_confirm", lang), p, move |_, _, cx| {
-                                confirm_view.update(cx, |this, cx| this.on_confirm_delete(cx))
-                            })),
+                            .child(filled_button(
+                                i18n::tr("delete_confirm", lang),
+                                p.danger,
+                                p.on_danger,
+                                move |_, _, cx| {
+                                    confirm_view.update(cx, |this, cx| this.on_confirm_delete(cx))
+                                },
+                            )),
                     ),
             )
     }
@@ -1354,6 +1371,30 @@ fn button(
         .on_click(on_click)
 }
 
+/// 填充式按钮（品牌主色 / 危险色背景，工具栏主操作用）。
+fn filled_button(
+    label: impl Into<String>,
+    fill: Rgba,
+    foreground: Rgba,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(label.clone())
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(fill)
+        .bg(fill)
+        .text_color(foreground)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .active(|s| s.opacity(0.8))
+        .child(label)
+        .on_click(on_click)
+}
+
 /// 详情面板长文本字段：单行截断，悬停时用 tooltip 显示完整内容。
 fn tooltip_value(
     id: String,
@@ -1406,7 +1447,7 @@ fn copy_button(
         .flex_none()
         .cursor_pointer()
         .text_color(p.text_muted)
-        .hover(|s| s.text_color(p.accent))
+        .hover(|s| s.text_color(p.primary))
         .child("⧉")
         .on_click(move |ev, window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -1429,7 +1470,7 @@ fn sort_option(
         .items_center()
         .px_3()
         .text_sm()
-        .when(active, |d| d.bg(p.accent).text_color(gpui_kit::white()))
+        .when(active, |d| d.bg(p.primary).text_color(gpui_kit::white()))
         .when(!active, |d| d.bg(p.surface).text_color(p.text))
         .cursor_pointer()
         .hover(|s| s.bg(p.surface_hover))

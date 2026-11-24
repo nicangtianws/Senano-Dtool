@@ -169,7 +169,7 @@ impl TableDelegate for TaskTableDelegate {
             .unwrap_or(false);
         div()
             .id(("task-row", row_ix))
-            .bg(if selected { p.surface_hover } else { p.surface })
+            .bg(if selected { p.selected } else { p.surface })
     }
 
     fn render_td(
@@ -208,7 +208,7 @@ impl TableDelegate for TaskTableDelegate {
                             .border_color(p.border)
                             .rounded_sm()
                             .cursor_pointer()
-                            .when(checked, |d| d.bg(p.accent))
+                            .when(checked, |d| d.bg(p.primary))
                             .on_click(move |_, _, cx| {
                                 // 阻止冒泡：勾选不应同时切换详情面板
                                 cx.stop_propagation();
@@ -266,7 +266,12 @@ impl TableDelegate for TaskTableDelegate {
             COL_SPEED_IX => selectable_cell(
                 self.view.clone(),
                 div()
-                    .text_color(p.text_muted)
+                    // 速度用琥珀金强调（关键数据）
+                    .text_color(if status == TaskStatus::Downloading {
+                        p.accent
+                    } else {
+                        p.text_muted
+                    })
                     .child(if status == TaskStatus::Downloading {
                         i18n::format_speed(speed)
                     } else {
@@ -352,7 +357,7 @@ impl TaskTableDelegate {
                                 .h_full()
                                 .w(px((progress * 70.0) as f32))
                                 .rounded_full()
-                                .bg(p.accent),
+                                .bg(p.progress),
                         )
                         .into_any_element(),
                 );
@@ -376,7 +381,7 @@ impl TaskTableDelegate {
             TaskStatus::Paused => {
                 children.push(
                     div()
-                        .text_color(p.text_muted)
+                        .text_color(p.paused)
                         .child(i18n::tr("status_paused", lang))
                         .into_any_element(),
                 );
