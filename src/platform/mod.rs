@@ -80,20 +80,25 @@ pub fn open_path(path: &Path) -> Result<()> {
 /// 直接 `img("assets/...")` 依赖进程工作目录，安装后会失效；
 /// 这里按需把资源写出一份到 `%APPDATA%/<应用名>/app-icon.png`。
 pub fn app_icon_path() -> PathBuf {
-    const ICON_PNG: &[u8] = include_bytes!("../../assets/app-icon.png");
-    let path = match crate::store::db::data_dir() {
-        Ok(dir) => dir.join("app-icon.png"),
-        Err(_) => std::env::temp_dir().join("senano-dtool-app-icon.png"),
-    };
-    let stale = std::fs::metadata(&path)
-        .map(|m| m.len() as usize != ICON_PNG.len())
-        .unwrap_or(true);
-    if stale {
-        if let Err(e) = std::fs::write(&path, ICON_PNG) {
-            log::warn!("写入关于页图标失败 {}: {e}", path.display());
-        }
-    }
-    path
+    static ICON_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ICON_PATH
+        .get_or_init(|| {
+            const ICON_PNG: &[u8] = include_bytes!("../../assets/app-icon.png");
+            let path = match crate::store::db::data_dir() {
+                Ok(dir) => dir.join("app-icon.png"),
+                Err(_) => std::env::temp_dir().join("senano-dtool-app-icon.png"),
+            };
+            let stale = std::fs::metadata(&path)
+                .map(|m| m.len() as usize != ICON_PNG.len())
+                .unwrap_or(true);
+            if stale {
+                if let Err(e) = std::fs::write(&path, ICON_PNG) {
+                    log::warn!("写入关于页图标失败 {}: {e}", path.display());
+                }
+            }
+            path
+        })
+        .clone()
 }
 
 /// 打开主页（关于页链接）。

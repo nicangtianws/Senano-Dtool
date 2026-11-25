@@ -1,4 +1,7 @@
-//! 设置窗口：表单布局（左 label + 右控件，需求 3.2 节）。
+//! 设置面板：表单布局（左 label + 右控件，需求 3.2 节）。
+//!
+//! 现在作为主窗口内的浮层渲染（`MainView::render_settings_overlay`），
+//! 不再创建独立的 gpui 窗口，避免每个窗口一整套 D3D11 纹理。
 
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -18,10 +21,12 @@ const ABOUT_AUTHOR: &str = "Himeno Sena";
 const ABOUT_HOMEPAGE: &str = "https://himenosena.top/";
 
 /// 设置窗口视图。
+///
+/// 现在作为主窗口内的浮层渲染（不再单独开窗口），持有主视图的弱引用以避免引用环。
 pub struct SettingsView {
     settings: SettingsService,
     palette: Arc<RwLock<Palette>>,
-    main_view: Entity<MainView>,
+    main_view: WeakEntity<MainView>,
     latest_version: Arc<Mutex<Option<String>>>,
     lang: Lang,
     inputs: Option<SettingsInputs>,
@@ -40,7 +45,7 @@ impl SettingsView {
         _cx: &mut Context<Self>,
         settings: SettingsService,
         palette: Arc<RwLock<Palette>>,
-        main_view: Entity<MainView>,
+        main_view: WeakEntity<MainView>,
         latest_version: Arc<Mutex<Option<String>>>,
     ) -> Self {
         let lang = Lang::resolve(&settings.get().language);
@@ -62,9 +67,11 @@ impl SettingsView {
     /// 语言变化后刷新主窗口。
     fn refresh_lang(&mut self, cx: &mut Context<Self>) {
         self.lang = Lang::resolve(&self.settings.get().language);
-        self.main_view.update(cx, |view, cx| {
-            view.on_lang_changed(self.lang, cx);
-        });
+        if let Some(main) = self.main_view.upgrade() {
+            main.update(cx, |view, cx| {
+                view.on_lang_changed(self.lang, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -74,15 +81,17 @@ impl SettingsView {
         }
         let resolved = self.settings.get().theme;
         *self.palette.write().unwrap() = theme::resolve(&resolved);
-        self.main_view.update(cx, |view, cx| {
-            let theme = view.settings.get().theme;
-            let p = theme::resolve(&theme);
-            *view.palette.write().unwrap() = p;
-            // 同步 gpui-component 主题（DataTable 取色）与表格快照
-            theme::apply_component_theme(cx, &theme, &p);
-            view.sync_table(cx);
-            cx.notify();
-        });
+        if let Some(main) = self.main_view.upgrade() {
+            main.update(cx, |view, cx| {
+                let theme = view.settings.get().theme;
+                let p = theme::resolve(&theme);
+                *view.palette.write().unwrap() = p;
+                // 同步 gpui-component 主题（DataTable 取色）与表格快照
+                theme::apply_component_theme(cx, &theme, &p);
+                view.sync_table(cx);
+                cx.notify();
+            });
+        }
         cx.notify();
     }
 

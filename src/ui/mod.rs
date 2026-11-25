@@ -14,20 +14,6 @@ use crate::platform::tray::TrayCommand;
 
 use main_window::MainView;
 
-/// 隐藏锚点窗口视图：不渲染任何内容。
-///
-/// gpui-pre 的跨线程任务唤醒靠 PostMessageW 到第一个窗口句柄（dispatcher 在首个窗口
-/// WM_NCCREATE 中创建并保存该 hwnd）。主窗口关闭销毁后，若没有其他窗口存活，
-/// 后台线程发送的事件将永远无法唤醒主线程事件循环（托盘点击、激活信号、下载进度全部冻结）。
-/// 因此应用启动时先创建这个不可见锚点窗口并保持其存活。
-struct AnchorView {}
-
-impl Render for AnchorView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
 /// 主窗口默认尺寸与最小尺寸。
 /// 最小宽度 960px：保证顶部工具栏与任务表格 9 列（合计约 938px）完整显示。
 pub fn main_window_options(cx: &App) -> WindowOptions {
@@ -35,16 +21,6 @@ pub fn main_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(960.0), px(480.0))),
-        ..Default::default()
-    }
-}
-
-/// 设置窗口默认尺寸与最小尺寸。
-pub fn settings_window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(560.0), px(640.0)), cx);
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(520.0), px(480.0))),
         ..Default::default()
     }
 }
@@ -62,32 +38,15 @@ pub fn run(shared: SharedState, minimized: bool) {
             theme::apply_component_theme(cx, &theme_name, &palette);
         }
 
-        // 1. 先创建隐藏锚点窗口（唤醒锚点，必须先于主窗口创建，见 AnchorView 注释）
-        {
-            let anchor_options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1.0), px(1.0)),
-                    cx,
-                ))),
-                show: false,
-                focus: false,
-                ..Default::default()
-            };
-            let anchor = cx.open_window(anchor_options, |_, cx| {
-                cx.new(|_| AnchorView {})
-            });
-            if let Err(e) = anchor {
-                log::error!("创建唤醒锚点窗口失败: {e}");
-            } else {
-                log::info!("唤醒锚点窗口已创建");
-            }
-        }
-
-        // 主视图（窗口关闭后实体保留，托盘可重新打开）
+        // 1. 主视图（主窗口关闭 = 隐藏复用，实体与窗口都常驻；托盘可重新显示）
+        //
+        // 说明：此前这里会先创建一个 1×1 的隐藏"唤醒锚点"窗口，用于在主窗口销毁后
+        // 继续为 gpui dispatcher 提供 HWND。改为"关闭即隐藏"后主窗口始终存活，
+        // 锚点不再需要；同时避免锚点因 show:false 拿不到初始尺寸、被 Windows 按
+        // CW_USEDEFAULT（约屏幕 75%）创建并分配整套 D3D 纹理的问题。
         let main_view = cx.new(|cx| MainView::new(cx, &shared));
 
-        // 窗口关闭转发给主视图（清空句柄，供托盘重开）
+        // 窗口关闭转发给主视图（真正销毁时清空句柄；关闭到托盘走隐藏，不触发这里）
         let mv = main_view.clone();
         cx.on_window_closed(move |cx, id| {
             mv.update(cx, |view, cx| view.on_window_closed(id, cx));
@@ -156,10 +115,14 @@ pub fn run(shared: SharedState, minimized: bool) {
             .detach();
         }
 
-        // 打开主窗口（--minimized 自启时仅驻留托盘，设计文档 5.1 步骤 7）
-        if !minimized {
-            MainView::ensure_window(cx, &main_view);
+        // 2. 创建主窗口。--minimized 自启时创建后立即隐藏，仅驻留托盘
+        //    （仍需要主窗口 HWND 作为 gpui dispatcher 的唤醒句柄，因此不能完全不建）。
+        MainView::ensure_window(cx, &main_view);
+        if minimized {
+            MainView::hide_window(cx, &main_view);
+            log::info!("--minimized：主窗口已创建并隐藏，驻留托盘");
+        } else {
+            cx.activate(true);
         }
-        cx.activate(true);
     });
 }

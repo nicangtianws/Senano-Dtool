@@ -48,6 +48,7 @@ fn tray_window_alive() -> bool {
 
 /// 诊断：用 Shell_NotifyIconGetRect 打印各 uID 图标的注册状态与屏幕位置。
 /// 失败（Err）表示该 uID 图标未注册；成功则打印任务栏中的矩形。
+#[cfg(debug_assertions)]
 fn diagnose_tray_icons() {
     use windows::Win32::UI::Shell::{Shell_NotifyIconGetRect, NOTIFYICONIDENTIFIER};
     use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
@@ -124,6 +125,7 @@ impl Tray {
             .build()
             .context("创建系统托盘失败")?;
         log::info!("系统托盘已创建（窗口存活: {}）", tray_window_alive());
+        #[cfg(debug_assertions)]
         diagnose_tray_icons();
         Ok(Self { icon })
     }

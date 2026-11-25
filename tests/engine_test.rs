@@ -300,11 +300,13 @@ impl TestEnv {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             match recv_event_timeout(&self.events, Duration::from_millis(200)) {
-                Some(AppEvent::TaskProgress {
-                    task_id: id,
-                    downloaded,
-                    ..
-                }) if id == task_id && downloaded >= min_bytes => return true,
+                Some(AppEvent::Tick { tasks, .. })
+                    if tasks
+                        .iter()
+                        .any(|p| p.task_id == task_id && p.downloaded >= min_bytes) =>
+                {
+                    return true;
+                }
                 Some(_) | None => {}
             }
         }
@@ -533,7 +535,7 @@ fn test_complete_chunk_skips_http_request() {
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicU64::new(100)),
         Arc::new(AtomicU64::new(100)),
-        HttpOptions::default(),
+        senano_gpui_dltool_ai::engine::downloader::build_client(&HttpOptions::default()).unwrap(),
         db,
     );
     assert!(

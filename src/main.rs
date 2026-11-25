@@ -16,10 +16,11 @@ const SINGLE_INSTANCE_MUTEX: &str = "senano-dltool.single-instance";
 const ACTIVATION_EVENT: &str = "senano-dltool.activation";
 
 fn main() -> Result<()> {
-    // 日志：开发期默认 info，发布构建可经 RUST_LOG 降为 warn（设计文档 4.8 节）。
+    // 日志：开发期 info，release 默认 warn（设计文档 4.8 节）。
     // 自定义格式：过滤 target 为空的记录——gpui 的 log_err 在非 crates/ 源码布局下
     // target 为空，窗口关闭时 DestroyWindow 重复销毁产生的“无效的窗口句柄”噪音无实际影响。
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"))
+    let default_filter = if cfg!(debug_assertions) { "info" } else { "warn" };
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_filter))
         .format(|buf, record| {
             if record.target().is_empty() {
                 return Ok(());
@@ -49,8 +50,12 @@ fn main() -> Result<()> {
     let db = Arc::new(store::db::open_default()?);
     log::info!("数据库初始化完成: {}", store::db::data_dir()?.display());
 
-    // 2.5 确保桌面快捷方式存在（关窗驻留后台时，双击快捷方式可找回主窗口）
-    platform::ensure_desktop_shortcut();
+    // 2.5 确保桌面快捷方式存在（关窗驻留后台时，双击快捷方式可找回主窗口）。
+    //     放到后台线程，避免首次启动同步拉起 PowerShell 拖慢 NFR-01。
+    std::thread::Builder::new()
+        .name("desktop-shortcut".into())
+        .spawn(platform::ensure_desktop_shortcut)
+        .ok();
 
     // 3. 启动时加载全局设置（默认值见设计文档 4.5 节）
     let settings_service = SettingsService::new(db.clone())?;

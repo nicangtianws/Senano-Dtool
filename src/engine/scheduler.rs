@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::app::events::{AppEvent, TaskStatus};
+use crate::app::events::{AppEvent, TaskProgress, TaskStatus};
 use crate::store::db::{Database, TaskRecord};
 
 use super::downloader::{self, ChunkResult, ChunkSpec};
@@ -102,6 +102,8 @@ pub struct Scheduler {
     active: HashMap<i64, ActiveTask>,
     waiting: VecDeque<i64>,
     last_flush: Instant,
+    /// 上一次推送的总速度（未变化且无活动任务时不发事件，避免空闲唤醒 UI）
+    last_total_speed: u64,
     /// 收到 Shutdown 命令后置位，主循环据此退出线程
     shutdown_requested: bool,
 }
@@ -128,6 +130,7 @@ impl Scheduler {
                     active: HashMap::new(),
                     waiting: VecDeque::new(),
                     last_flush: Instant::now(),
+                    last_total_speed: 0,
                     shutdown_requested: false,
                 };
                 scheduler.run();
@@ -138,7 +141,14 @@ impl Scheduler {
 
     fn run(&mut self) {
         loop {
-            match self.rx.recv_timeout(UI_TICK) {
+            // 空闲（无活动任务）时不做 500ms 轮询：阻塞等待命令，最长 30s 唤醒一次
+            // 兜底检查；有活动任务时仍按 UI_TICK 节流汇总/落盘。
+            let timeout = if self.active.is_empty() {
+                Duration::from_secs(30)
+            } else {
+                UI_TICK
+            };
+            match self.rx.recv_timeout(timeout) {
                 Ok(cmd) => {
                     self.handle_command(cmd);
                     self.tick();
@@ -251,6 +261,14 @@ impl Scheduler {
         }
 
         let http = (self.http)();
+        // 任务级共享 HTTP Client：所有分块与重试复用同一连接池/TLS 会话。
+        let client = match downloader::build_client(&http) {
+            Ok(c) => c,
+            Err(e) => {
+                self.mark_failed(id, e.to_string());
+                return;
+            }
+        };
         let max_offset = chunks
             .iter()
             .map(|c| c.current_offset.max(0) as u64)
@@ -294,7 +312,7 @@ impl Scheduler {
             let db = self.db.clone();
             let part_path = part_path.clone();
             let url = task.url.clone();
-            let http = http.clone();
+            let client = client.clone();
             let tx = msg_tx.clone();
             let handle = thread::Builder::new()
                 .name(format!("dl-{}-{}", id, spec.index))
@@ -308,7 +326,7 @@ impl Scheduler {
                         stop,
                         offset,
                         downloaded,
-                        http,
+                        client,
                         db,
                     );
                     let _ = tx.send(ChunkMsg { result: result.clone() });
@@ -474,22 +492,31 @@ impl Scheduler {
             self.finish_completed(id);
         }
 
-        // 2. 进度汇总与事件推送（500ms 节流）
+        // 2. 进度汇总与事件推送（500ms 节流，合并为单条 Tick）
         let mut total_speed = 0u64;
+        let mut progress = Vec::with_capacity(self.active.len());
         for (id, at) in &mut self.active {
             let downloaded = at.downloaded.load(Ordering::Relaxed);
             let speed = at.speed.sample(now, downloaded);
             total_speed += speed;
             at.elapsed_ms += at.last_tick.elapsed().as_millis() as i64;
             at.last_tick = now;
-            let _ = self.events.send_blocking(AppEvent::TaskProgress {
+            progress.push(TaskProgress {
                 task_id: *id,
                 downloaded,
                 total: at.task.total_size,
                 speed,
             });
         }
-        let _ = self.events.send_blocking(AppEvent::TotalSpeed(total_speed));
+        // 有进度，或总速度归零/变化时发一次；空闲且速度未变则完全静默。
+        let speed_changed = total_speed != self.last_total_speed;
+        if !progress.is_empty() || speed_changed {
+            self.last_total_speed = total_speed;
+            let _ = self.events.send_blocking(AppEvent::Tick {
+                tasks: progress,
+                total_speed,
+            });
+        }
 
         // 3. 进度落盘（≥1s 节流，NFR-07）
         if now.duration_since(self.last_flush) >= DB_FLUSH_INTERVAL {
@@ -500,16 +527,20 @@ impl Scheduler {
         }
     }
 
-    /// 汇总落盘：已下载字节、分块偏移、耗时。
+    /// 汇总落盘：已下载字节、分块偏移、耗时（单事务，降低写放大）。
     fn flush_task(&self, at: &ActiveTask) {
         let downloaded = at.downloaded.load(Ordering::Relaxed);
-        let _ = self
+        let offsets: Vec<(i64, i64)> = at
+            .offsets
+            .iter()
+            .enumerate()
+            .map(|(index, offset)| (index as i64, offset.load(Ordering::Relaxed) as i64))
+            .collect();
+        if let Err(e) = self
             .db
-            .update_task_progress(at.task.id, downloaded as i64, at.elapsed_ms);
-        for (index, offset) in at.offsets.iter().enumerate() {
-            let _ = self
-                .db
-                .update_chunk_offset(at.task.id, index as i64, offset.load(Ordering::Relaxed) as i64);
+            .flush_progress(at.task.id, downloaded as i64, at.elapsed_ms, &offsets)
+        {
+            log::debug!("进度落盘失败（忽略，下载继续）: {e}");
         }
     }
 
@@ -550,19 +581,10 @@ impl Scheduler {
                 let completed_at = crate::platform::now_local_string();
                 let _ = self.db.complete_task(id, downloaded as i64, &completed_at, elapsed);
                 // 总大小未知（-1）时用实际下载字节数回写，修正进度显示与后续续传分块
-                let final_total = if at.task.total_size > 0 {
-                    at.task.total_size
-                } else {
+                if at.task.total_size <= 0 {
                     let _ = self.db.update_task_total_size(id, downloaded as i64);
-                    downloaded as i64
-                };
+                }
                 let _ = self.db.clear_chunks(id);
-                let _ = self.events.send_blocking(AppEvent::TaskProgress {
-                    task_id: id,
-                    downloaded,
-                    total: final_total,
-                    speed: 0,
-                });
                 let _ = self.events.send_blocking(AppEvent::TaskStatusChanged {
                     task_id: id,
                     status: TaskStatus::Completed,

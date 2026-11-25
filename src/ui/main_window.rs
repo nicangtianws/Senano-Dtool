@@ -12,7 +12,7 @@ use gpui_kit::component::{Size, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::app::events::AppEvent;
+use crate::app::events::{AppEvent, TaskProgress};
 use crate::app::settings::SettingsService;
 use crate::app::task_manager::TaskManager;
 use crate::engine::downloader::ProbeResult;
@@ -42,6 +42,8 @@ pub struct MainView {
     missing_files: HashSet<i64>,
     speeds: HashMap<i64, u64>,
     total_speed: u64,
+    /// 上次写入托盘 tooltip 的文本（未变化时不重复调用 Shell_NotifyIcon）
+    last_tooltip: Option<String>,
     filter: String,
     sort: TaskSort,
     sort_menu_open: bool,
@@ -62,12 +64,14 @@ pub struct MainView {
     show_delete: bool,
     delete_with_files: bool,
 
-    // 窗口句柄（关窗清空，托盘可重开）。
+    // 窗口句柄（关闭=隐藏复用；被真正销毁时清空，托盘可重开）。
     // 注意：gpui_kit::open_window 的根视图是 base::Root（非 MainView），
     // downcast::<MainView>() 必然失败，因此这里保存 AnyWindowHandle 而非 WindowHandle<MainView>。
     window_handle: Option<AnyWindowHandle>,
-    settings_window: Option<(AnyWindowHandle, Entity<SettingsView>)>,
-    settings_window_id: Option<WindowId>,
+
+    // 设置面板：不再单独开窗口，作为主窗口内的浮层渲染。
+    show_settings: bool,
+    settings_panel: Option<Entity<SettingsView>>,
 
     // 输入状态（首次渲染时创建，需 Window）
     inputs: Option<Inputs>,
@@ -111,6 +115,7 @@ impl MainView {
             missing_files: HashSet::new(),
             speeds: HashMap::new(),
             total_speed: 0,
+            last_tooltip: None,
             filter: String::new(),
             sort: TaskSort::CreatedDesc,
             sort_menu_open: false,
@@ -127,8 +132,8 @@ impl MainView {
             show_delete: false,
             delete_with_files: false,
             window_handle: None,
-            settings_window: None,
-            settings_window_id: None,
+            show_settings: false,
+            settings_panel: None,
             inputs: None,
             table: None,
         }
@@ -144,6 +149,9 @@ impl MainView {
                     .filter(|t| !Self::file_exists(t))
                     .map(|t| t.id)
                     .collect();
+                // 清理已删除任务的残留速度条目，避免长期运行后 map 只增不减
+                let ids: HashSet<i64> = tasks.iter().map(|t| t.id).collect();
+                self.speeds.retain(|id, _| ids.contains(id));
                 self.tasks_list = tasks;
             }
             Err(e) => log::warn!("加载任务列表失败: {e}"),
@@ -157,33 +165,32 @@ impl MainView {
     /// 引擎事件处理（UI 事件循环回调）。
     pub fn on_event(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         match event {
-            AppEvent::TaskAdded { .. }
-            | AppEvent::TaskRemoved { .. }
-            | AppEvent::TaskStatusChanged { .. } => {
+            AppEvent::TaskRemoved { .. } | AppEvent::TaskStatusChanged { .. } => {
                 self.reload();
                 self.sync_table(cx);
                 cx.notify();
             }
-            AppEvent::TaskProgress {
-                task_id,
-                downloaded,
-                total,
-                speed,
+            AppEvent::Tick {
+                tasks,
+                total_speed,
             } => {
-                self.speeds.insert(task_id, speed);
-                if let Some(task) = self.tasks_list.iter_mut().find(|t| t.id == task_id) {
-                    task.downloaded_bytes = downloaded as i64;
-                    if task.total_size <= 0 {
-                        task.total_size = total;
+                // 进度原地更新：只改对应行与速度表，不做整表深拷贝。
+                for p in &tasks {
+                    self.speeds.insert(p.task_id, p.speed);
+                    if let Some(task) = self.tasks_list.iter_mut().find(|t| t.id == p.task_id) {
+                        task.downloaded_bytes = p.downloaded as i64;
+                        if task.total_size <= 0 {
+                            task.total_size = p.total;
+                        }
                     }
                 }
-                self.sync_table(cx);
-                cx.notify();
-            }
-            AppEvent::TotalSpeed(speed) => {
-                self.total_speed = speed;
-                self.update_tray_tooltip();
-                cx.notify();
+                self.sync_progress_table(&tasks, cx);
+                // 总速度未变化时不重绘整个视图（表格自己已按进度刷新）
+                if total_speed != self.total_speed {
+                    self.total_speed = total_speed;
+                    self.update_tray_tooltip();
+                    cx.notify();
+                }
             }
             AppEvent::ShutdownComplete => {
                 log::info!("引擎已退出，关闭应用");
@@ -201,36 +208,58 @@ impl MainView {
         }
     }
 
-    pub(crate) fn update_tray_tooltip(&self) {
+    pub(crate) fn update_tray_tooltip(&mut self) {
+        let text = format!(
+            "{} {}",
+            i18n::tr("total_speed", self.lang),
+            i18n::format_speed(self.total_speed)
+        );
+        if self.last_tooltip.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        self.last_tooltip = Some(text.clone());
         if let Some(tray) = self.tray.lock().unwrap().as_ref() {
-            let text = format!(
-                "{} {}",
-                i18n::tr("total_speed", self.lang),
-                i18n::format_speed(self.total_speed)
-            );
             tray.set_tooltip(&text);
         }
     }
 
+    /// 释放只在"窗口可见"时有意义的 UI 缓存（隐藏到托盘/真正销毁时调用）。
+    fn release_ui_caches(&mut self) {
+        self.table = None;
+        self.inputs = None;
+        self.add_initialized = false;
+        self.show_settings = false;
+        self.settings_panel = None;
+        let had_filter = !self.filter.is_empty();
+        self.filter.clear();
+        if had_filter {
+            self.reload();
+        }
+    }
+
+    /// 关闭到托盘：隐藏后释放 UI 缓存（表格委托快照 + 输入框布局缓存 + 设置面板）。
+    pub fn on_hidden_to_tray(&mut self, cx: &mut Context<Self>) {
+        self.release_ui_caches();
+        log::info!("主窗口已隐藏到托盘，UI 缓存已释放");
+        cx.notify();
+    }
+
     /// 窗口关闭回调（App 级 on_window_closed 转发）。
+    ///
+    /// 正常"关闭到托盘"已在 `on_window_should_close` 里拦截为隐藏，不会走到这里；
+    /// 这里只处理窗口真的被销毁（退出/系统关闭）的情况。
     pub fn on_window_closed(&mut self, id: WindowId, cx: &mut Context<Self>) {
         if let Some(handle) = &self.window_handle {
             if handle.window_id() == id {
                 self.window_handle = None;
-                // 关闭主窗口：静默驻留后台（FR-47），不弹任何系统通知。
-                // 找回入口：托盘图标左键 / 托盘菜单“打开主界面” / 桌面快捷方式（单实例激活）。
-                log::info!("主窗口已关闭，静默驻留后台");
+                self.release_ui_caches();
+                log::info!("主窗口已销毁，UI 资源已释放");
                 cx.notify();
             }
         }
-        if self.settings_window_id == Some(id) {
-            self.settings_window_id = None;
-            self.settings_window = None;
-            cx.notify();
-        }
     }
 
-    /// 打开主窗口；已打开则置前（FR-49/FR-51）。
+    /// 打开主窗口；已打开/已隐藏则显示并置前（FR-49/FR-51）。
     ///
     /// 静态方法：不能在视图更新（update 租约）期间调用，
     /// 否则打开窗口触发的渲染会重入更新导致 panic。
@@ -240,9 +269,13 @@ impl MainView {
             state.window_handle.clone()
         };
         if let Some(handle) = handle {
-            // 窗口仍存活 → 置前返回；已关闭（update 失败）→ 清句柄走新建路径
+            // 窗口仍存活（可能是 SW_HIDE 的驻留窗口）→ 显示并置前
             if handle
-                .update(cx, |_, window, _| window.activate_window())
+                .update(cx, |_, window, _| {
+                    // 注意：activate_window() 只会从"最小化"恢复，不会显示 SW_HIDE 的窗口
+                    set_native_window_visible(window, true);
+                    window.activate_window();
+                })
                 .is_ok()
             {
                 return;
@@ -251,14 +284,31 @@ impl MainView {
         }
         let options = super::main_window_options(cx);
         let entity = view.clone();
-        match gpui_kit::open_window(options, cx, move |window, _| {
+        let hide_entity = entity.clone();
+        match gpui_kit::open_window(options, cx, move |window, app| {
             window.set_window_title(crate::store::db::APP_NAME);
+            // 关闭（X / Alt+F4）：不销毁窗口，只隐藏到托盘。
+            // 销毁重建会让 gpui/D3D11 每轮多占约 64 MiB 提交 / 93 MiB GPU（见性能优化方案 R0）。
+            window.on_window_should_close(app, move |window, app| {
+                set_native_window_visible(window, false);
+                hide_entity.update(app, |view, cx| view.on_hidden_to_tray(cx));
+                log::info!("主窗口已隐藏到托盘（窗口保留复用）");
+                false
+            });
             entity.clone()
         }) {
             Ok((any_handle, _)) => {
                 view.update(cx, |v, _| v.window_handle = Some(any_handle));
             }
             Err(e) => log::error!("打开主窗口失败: {e}"),
+        }
+    }
+
+    /// 隐藏主窗口（`--minimized` 自启时使用；不销毁，保留 HWND 作为后台唤醒句柄）。
+    pub fn hide_window(cx: &mut App, view: &Entity<Self>) {
+        let handle = view.read(cx).window_handle.clone();
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |_, window, _| set_native_window_visible(window, false));
         }
     }
 
@@ -314,39 +364,22 @@ impl MainView {
             theme::apply_component_theme(cx, &palette, &p);
         }
         self.sync_table(cx);
-        if let Some((_, view)) = &self.settings_window {
-            view.update(cx, |v, cx| {
+        if let Some(panel) = &self.settings_panel {
+            panel.update(cx, |v, cx| {
                 v.apply_theme(cx);
             });
         }
         cx.notify();
     }
 
-    fn on_settings_clicked(&mut self, cx: &mut App) {
-        if self.settings_window_id.is_some() {
-            return;
+    /// 打开/关闭设置浮层（不再创建独立窗口，避免第二套 D3D 资源）。
+    fn on_settings_clicked(&mut self, cx: &mut Context<Self>) {
+        self.show_settings = !self.show_settings;
+        if !self.show_settings {
+            // 关闭时释放设置面板（含 5 个 InputState 的文本布局缓存）
+            self.settings_panel = None;
         }
-        let Some(main_entity) = self.self_ref.upgrade() else {
-            return;
-        };
-        let options = super::settings_window_options(cx);
-        let settings = self.settings.clone();
-        let palette = self.palette.clone();
-        let latest_version = self.latest_version.clone();
-        match gpui_kit::open_window(options, cx, move |window, cx| {
-            window.set_window_title(i18n::tr("settings_title", Lang::Zh));
-            cx.new(|cx| {
-                SettingsView::new(cx, settings, palette, main_entity, latest_version)
-            })
-        }) {
-            Ok((any_handle, view)) => {
-                // AnyWindowHandle 的根视图是 base::Root，不能 downcast 到 SettingsView；
-                // 用 window_id 记录存在性即可。
-                self.settings_window_id = Some(any_handle.window_id());
-                self.settings_window = Some((any_handle, view));
-            }
-            Err(e) => log::error!("打开设置窗口失败: {e}"),
-        }
+        cx.notify();
     }
 
     pub(crate) fn select_task(&mut self, id: i64, cx: &mut Context<Self>) {
@@ -391,7 +424,7 @@ impl MainView {
         if let Some(table) = &self.table {
             return table.clone();
         }
-        let delegate = TaskTableDelegate::new(self.table_data(), cx.entity());
+        let delegate = TaskTableDelegate::new(self.table_data(), cx.entity().downgrade());
         let table = cx.new(|cx| {
             TableState::new(delegate, window, cx)
                 // 行选中由视图自行处理（需求 FR-23：再次点击已选中行收起详情），
@@ -416,6 +449,26 @@ impl MainView {
         let data = self.table_data();
         table.update(cx, |state, cx| {
             state.delegate_mut().data = data;
+            cx.notify();
+        });
+    }
+
+    /// 进度原地更新委托数据 + 刷新表格，避免每个 tick 深拷贝整张任务表。
+    fn sync_progress_table(&mut self, updates: &[TaskProgress], cx: &mut Context<Self>) {
+        let Some(table) = self.table.clone() else {
+            return;
+        };
+        table.update(cx, |state, cx| {
+            let data = &mut state.delegate_mut().data;
+            for p in updates {
+                if let Some(row) = data.rows.iter_mut().find(|row| row.id == p.task_id) {
+                    row.downloaded_bytes = p.downloaded as i64;
+                    if row.total_size <= 0 {
+                        row.total_size = p.total;
+                    }
+                }
+                data.speeds.insert(p.task_id, p.speed);
+            }
             cx.notify();
         });
     }
@@ -995,6 +1048,80 @@ impl MainView {
             )
     }
 
+    /// 惰性创建设置面板实体（作为主窗口浮层渲染）。
+    fn ensure_settings_panel(&mut self, cx: &mut Context<Self>) -> Entity<SettingsView> {
+        if let Some(panel) = &self.settings_panel {
+            return panel.clone();
+        }
+        let settings = self.settings.clone();
+        let palette = self.palette.clone();
+        let latest_version = self.latest_version.clone();
+        let main_view = self.self_ref.clone();
+        let panel = cx.new(move |cx| {
+            SettingsView::new(cx, settings, palette, main_view, latest_version)
+        });
+        self.settings_panel = Some(panel.clone());
+        panel
+    }
+
+    /// 设置浮层：铺满主窗口的遮罩 + 居中面板（不再创建第二个窗口）。
+    fn render_settings_overlay(&mut self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = *self.palette.read().unwrap();
+        let panel = self.ensure_settings_panel(cx);
+        let close_view = cx.entity();
+
+        div()
+            .id("settings-overlay")
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(p.overlay)
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            // 遮罩吃掉点击，避免穿透到下面的任务列表
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .relative()
+                    .w(px(620.))
+                    .h_full()
+                    .max_h(px(700.))
+                    .flex()
+                    .flex_col()
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(panel)
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .absolute()
+                            .top(px(10.))
+                            .right(px(12.))
+                            .px_2()
+                            .py_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(p.text_muted)
+                            .hover(|s| s.bg(p.surface_hover))
+                            .child("✕")
+                            .on_click(move |_, _, cx| {
+                                close_view.update(cx, |this, cx| {
+                                    this.show_settings = false;
+                                    this.settings_panel = None;
+                                    cx.notify();
+                                })
+                            }),
+                    ),
+            )
+    }
+
     fn render_bottom(&self, cx: &mut Context<Self>) -> Div {
         let p = *self.palette.read().unwrap();
         let lang = self.lang;
@@ -1345,6 +1472,10 @@ impl Render for MainView {
             .when(self.sort_menu_open, |d| {
                 d.child(self.render_sort_menu(cx))
             })
+            // 设置面板最上层（覆盖所有弹窗/菜单）
+            .when(self.show_settings, |d| {
+                d.child(self.render_settings_overlay(cx))
+            })
     }
 }
 
@@ -1495,3 +1626,27 @@ fn input_box(state: Option<Entity<InputState>>, p: Palette) -> Div {
                 .unwrap_or_else(|| div().into_any_element()),
         )
 }
+
+/// 显示/隐藏原生窗口（Windows）。
+///
+/// 关闭主窗口时只 `SW_HIDE`、不销毁：gpui 的窗口销毁路径不会把 D3D11 资源还给系统
+/// （实测每次重建窗口多占约 64 MiB 提交 / 93 MiB GPU），隐藏复用可避免该增长。
+#[cfg(target_os = "windows")]
+fn set_native_window_visible(window: &mut Window, visible: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOW, ShowWindow};
+
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    if let RawWindowHandle::Win32(raw) = handle.as_raw() {
+        let hwnd = HWND(raw.hwnd.get() as *mut core::ffi::c_void);
+        unsafe {
+            let _ = ShowWindow(hwnd, if visible { SW_SHOW } else { SW_HIDE });
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn set_native_window_visible(_window: &mut Window, _visible: bool) {}

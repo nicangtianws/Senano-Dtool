@@ -227,6 +227,9 @@ pub enum ChunkResult {
 }
 
 /// 分块下载线程入口：从 `start_offset` 起续传，遇停止信号立即退出。
+///
+/// `client` 由任务级共享（同任务的各分块/重试复用连接池与 TLS 会话），
+/// 不再每块、每次重试重建 `reqwest::blocking::Client`。
 #[allow(clippy::too_many_arguments)]
 pub fn download_chunk(
     task_id: i64,
@@ -237,7 +240,7 @@ pub fn download_chunk(
     stop: Arc<AtomicBool>,
     offset: Arc<AtomicU64>,
     downloaded: Arc<AtomicU64>,
-    http: HttpOptions,
+    client: Client,
     db: Arc<Database>,
 ) -> ChunkResult {
     let mut pos = start_offset;
@@ -251,8 +254,16 @@ pub fn download_chunk(
         if stop.load(Ordering::Relaxed) {
             break ChunkResult::Stopped;
         }
-        match stream_once(url, part_path, &spec, pos, &stop, &offset, &downloaded, http.clone())
-        {
+        match stream_once(
+            &client,
+            url,
+            part_path,
+            &spec,
+            pos,
+            &stop,
+            &offset,
+            &downloaded,
+        ) {
             Ok(Outcome::Done) => break ChunkResult::Done,
             Ok(Outcome::Interrupted) => break ChunkResult::Stopped,
             Err(e) => {
@@ -318,7 +329,9 @@ fn describe(e: &reqwest::Error) -> String {
 }
 
 /// 单次流式请求：从 `pos` 起下载该块，写入 `.part` 对应偏移。
+#[allow(clippy::too_many_arguments)]
 fn stream_once(
+    client: &Client,
     url: &str,
     part_path: &Path,
     spec: &ChunkSpec,
@@ -326,13 +339,7 @@ fn stream_once(
     stop: &AtomicBool,
     offset: &AtomicU64,
     downloaded: &AtomicU64,
-    http: HttpOptions,
 ) -> std::result::Result<Outcome, ChunkError> {
-    let client = build_client(&http).map_err(|e| ChunkError {
-        retryable: false,
-        message: e.to_string(),
-    })?;
-
     // 防御：已完成的块不应再构造 Range 请求
     if chunk_complete(spec, pos) {
         return Ok(Outcome::Done);

@@ -6450,6 +6450,7 @@ dependencies = [
  "env_logger",
  "gpui-kit",
  "log",
+ "raw-window-handle",
  "reqwest",
  "rusqlite",
  "serde",

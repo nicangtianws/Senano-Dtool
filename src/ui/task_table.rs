@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::table::{Column, TableDelegate};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Edges, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, App, Context, Div, Edges, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px,
     prelude::FluentBuilder,
 };
 
@@ -58,11 +58,12 @@ pub struct TaskTableData {
 /// 任务表格委托。
 pub struct TaskTableDelegate {
     pub data: TaskTableData,
-    view: Entity<MainView>,
+    /// 弱引用主视图：避免 `MainView -> TableState -> Delegate -> MainView` 的强引用环。
+    view: WeakEntity<MainView>,
 }
 
 impl TaskTableDelegate {
-    pub fn new(data: TaskTableData, view: Entity<MainView>) -> Self {
+    pub fn new(data: TaskTableData, view: WeakEntity<MainView>) -> Self {
         Self { data, view }
     }
 
@@ -85,7 +86,7 @@ impl TaskTableDelegate {
 /// 可选中单元格：点击整行单元格选中任务（表格自身的行选中被关闭，改由视图处理，
 /// 以保留"再次点击已选中行收起详情"的交互，需求 FR-23）。
 fn selectable_cell(
-    view: Entity<MainView>,
+    view: WeakEntity<MainView>,
     content: impl IntoElement,
     task_id: i64,
     col_ix: usize,
@@ -95,7 +96,9 @@ fn selectable_cell(
         .cursor_pointer()
         .child(content)
         .on_click(move |_, _, cx| {
-            view.update(cx, |this, cx| this.select_task(task_id, cx))
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |this, cx| this.select_task(task_id, cx));
+            }
         })
         .into_any_element()
 }
@@ -181,7 +184,7 @@ impl TableDelegate for TaskTableDelegate {
     ) -> impl IntoElement {
         let p = self.palette();
         let lang = self.data.lang;
-        let Some(task) = self.data.rows.get(row_ix).cloned() else {
+        let Some(task) = self.data.rows.get(row_ix) else {
             return div().into_any_element();
         };
         let task_id = task.id;
@@ -212,7 +215,9 @@ impl TableDelegate for TaskTableDelegate {
                             .on_click(move |_, _, cx| {
                                 // 阻止冒泡：勾选不应同时切换详情面板
                                 cx.stop_propagation();
-                                view.update(cx, |this, cx| this.toggle_check(task_id, cx))
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |this, cx| this.toggle_check(task_id, cx));
+                                }
                             }),
                     )
                     .into_any_element()
@@ -257,7 +262,7 @@ impl TableDelegate for TaskTableDelegate {
             COL_STATUS_IX => Self::cell()
                 .children(Self::status_cell(
                     self.view.clone(),
-                    task.clone(),
+                    task,
                     progress,
                     p,
                     lang,
@@ -334,8 +339,8 @@ impl TableDelegate for TaskTableDelegate {
 impl TaskTableDelegate {
     /// 状态列：进度条/百分比/暂停、继续、重试按钮（需求 FR-19 第 6 列）。
     fn status_cell(
-        view: Entity<MainView>,
-        task: TaskRecord,
+        view: WeakEntity<MainView>,
+        task: &TaskRecord,
         progress: f64,
         p: Palette,
         lang: Lang,
@@ -375,7 +380,11 @@ impl TaskTableDelegate {
                     format!("pause-{id}"),
                     i18n::tr("action_pause", lang),
                     p,
-                    move |cx| v.update(cx, |this, _| this.scheduler.pause(id)),
+                    move |cx| {
+                        if let Some(v) = v.upgrade() {
+                            v.update(cx, |this, _| this.scheduler.pause(id));
+                        }
+                    },
                 ));
             }
             TaskStatus::Paused => {
@@ -391,7 +400,11 @@ impl TaskTableDelegate {
                     format!("resume-{id}"),
                     i18n::tr("action_resume", lang),
                     p,
-                    move |cx| v.update(cx, |this, _| this.scheduler.resume(id)),
+                    move |cx| {
+                        if let Some(v) = v.upgrade() {
+                            v.update(cx, |this, _| this.scheduler.resume(id));
+                        }
+                    },
                 ));
             }
             TaskStatus::Waiting => {
@@ -423,7 +436,11 @@ impl TaskTableDelegate {
                     format!("retry-{id}"),
                     i18n::tr("action_retry", lang),
                     p,
-                    move |cx| v.update(cx, |this, _| this.scheduler.retry(id)),
+                    move |cx| {
+                        if let Some(v) = v.upgrade() {
+                            v.update(cx, |this, _| this.scheduler.retry(id));
+                        }
+                    },
                 ));
             }
         }

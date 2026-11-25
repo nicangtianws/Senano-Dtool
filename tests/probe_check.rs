@@ -5,7 +5,7 @@
 fn probe_go_dev() {
     let r = senano_gpui_dltool_ai::engine::downloader::probe(
         "https://go.dev/dl/go1.27.4.src.tar.gz",
-        None,
+        senano_gpui_dltool_ai::engine::HttpOptions::default(),
     );
     println!("PROBE RESULT: {r:?}");
 }

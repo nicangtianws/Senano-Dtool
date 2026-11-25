@@ -235,6 +235,33 @@ impl Database {
         Ok(())
     }
 
+    /// 批量落盘一个任务的进度：任务行 + 各分块偏移，单事务提交。
+    ///
+    /// 调度器每秒调用一次；相比"1 条 task + N 条 chunk 各自提交"，把 WAL 帧/fsync
+    /// 从 `1+N` 降到 1（NFR-07 写放大）。
+    pub fn flush_progress(
+        &self,
+        id: i64,
+        downloaded: i64,
+        elapsed_ms: i64,
+        offsets: &[(i64, i64)],
+    ) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE tasks SET downloaded_bytes = ?2, elapsed_ms = ?3, last_active_at = datetime('now') WHERE id = ?1",
+            params![id, downloaded, elapsed_ms],
+        )?;
+        for (chunk_index, offset) in offsets {
+            tx.execute(
+                "UPDATE chunks SET current_offset = ?3 WHERE task_id = ?1 AND chunk_index = ?2",
+                params![id, chunk_index, offset],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// 更新任务总大小（探测得到/下载完成后确定，用于修复未知大小 -1）。
     pub fn update_task_total_size(&self, id: i64, total_size: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
