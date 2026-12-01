@@ -29,3 +29,9 @@ winreg = "0.56.0"
 # 对应里程碑接入后删除本 lint 配置以恢复未使用依赖检查。
 [lints.cargo]
 unused_dependencies = "allow"
+
+# 发布构建：体积更小、跨 crate 优化；不启用 panic=abort（下载线程 panic 不应终止整个进程）。
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"

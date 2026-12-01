@@ -18,13 +18,12 @@ use super::theme::Palette;
 use crate::app::events::TaskStatus;
 use crate::store::db::TaskRecord;
 
-/// 列宽（DataTable 按像素固定分配，不参与 flex 收缩）。
-/// 合计 934 + 末尾空列 12 ≈ 946，窗口最小宽度 960 可完整显示。
+/// 固定列宽（DataTable 按像素分配）。文件名列单独按窗口宽度动态计算（见
+/// [`name_column_width`]），其余列保持固定，窗口变宽时只让文件名列吃掉多余空间。
 pub const COL_CHECK: f32 = 26.;
 pub const COL_INDEX: f32 = 34.;
-pub const COL_NAME: f32 = 190.;
+pub const COL_NAME_MIN: f32 = 190.;
 pub const COL_SIZE: f32 = 76.;
-pub const COL_URL: f32 = 168.;
 pub const COL_STATUS: f32 = 182.;
 pub const COL_SPEED: f32 = 78.;
 pub const COL_ELAPSED: f32 = 76.;
@@ -35,12 +34,25 @@ const COL_CHECK_IX: usize = 0;
 const COL_INDEX_IX: usize = 1;
 const COL_NAME_IX: usize = 2;
 const COL_SIZE_IX: usize = 3;
-const COL_URL_IX: usize = 4;
-const COL_STATUS_IX: usize = 5;
-const COL_SPEED_IX: usize = 6;
-const COL_ELAPSED_IX: usize = 7;
-const COL_CREATED_IX: usize = 8;
-const COLUMNS: usize = 9;
+const COL_STATUS_IX: usize = 4;
+const COL_SPEED_IX: usize = 5;
+const COL_ELAPSED_IX: usize = 6;
+const COL_CREATED_IX: usize = 7;
+const COLUMNS: usize = 8;
+
+/// DataTable 末尾固定预留：12px 空列 + 滚动条/边框余量。
+const TABLE_TRAILING_RESERVED: f32 = 16.;
+
+/// 依据表格可用宽度计算文件名列宽度：窗口越宽，文件名列越宽（其余列固定）。
+///
+/// 结果保证不小于 [`COL_NAME_MIN`]；在常见窗口宽度下，各列总宽恰好铺满表格可视区，
+/// 不会留下右侧空白，也不会触发水平滚动。
+pub fn name_column_width(viewport_width: f32) -> f32 {
+    let fixed = COL_CHECK + COL_INDEX + COL_SIZE + COL_STATUS + COL_SPEED + COL_ELAPSED + COL_CREATED;
+    (viewport_width - fixed - TABLE_TRAILING_RESERVED)
+        .max(COL_NAME_MIN)
+        .min(4000.)
+}
 
 /// 表格数据快照：由 `MainView` 在数据变化时整体写入。
 ///
@@ -53,6 +65,8 @@ pub struct TaskTableData {
     pub selected: Option<i64>,
     pub lang: Lang,
     pub palette: Palette,
+    /// 文件名列宽度（由主视图按窗口宽度计算后写入）
+    pub name_width: f32,
 }
 
 /// 任务表格委托。
@@ -117,9 +131,11 @@ impl TableDelegate for TaskTableDelegate {
         let (name, width) = match col_ix {
             COL_CHECK_IX => ("", COL_CHECK),
             COL_INDEX_IX => (i18n::tr("col_index", lang), COL_INDEX),
-            COL_NAME_IX => (i18n::tr("col_name", lang), COL_NAME),
+            COL_NAME_IX => (
+                i18n::tr("col_name", lang),
+                self.data.name_width.max(COL_NAME_MIN),
+            ),
             COL_SIZE_IX => (i18n::tr("col_size", lang), COL_SIZE),
-            COL_URL_IX => (i18n::tr("col_url", lang), COL_URL),
             COL_STATUS_IX => (i18n::tr("col_progress", lang), COL_STATUS),
             COL_SPEED_IX => (i18n::tr("col_speed", lang), COL_SPEED),
             COL_ELAPSED_IX => (i18n::tr("col_elapsed", lang), COL_ELAPSED),
@@ -129,6 +145,9 @@ impl TableDelegate for TaskTableDelegate {
             key: SharedString::new(format!("col-{col_ix}")),
             name: SharedString::new(name),
             width: px(width),
+            // 文件名列可随窗口拉宽；其余列固定，不允许拖动/缩放
+            min_width: px(if col_ix == COL_NAME_IX { COL_NAME_MIN } else { 20. }),
+            max_width: px(if col_ix == COL_NAME_IX { 4000. } else { 1200. }),
             // 收紧左右内边距：默认 8px 会让状态列（进度条+百分比+按钮）放不下
             paddings: Some(Edges {
                 top: px(0.),
@@ -250,15 +269,6 @@ impl TableDelegate for TaskTableDelegate {
                 task_id,
                 col_ix,
             ),
-            COL_URL_IX => selectable_cell(
-                self.view.clone(),
-                div()
-                    .truncate()
-                    .text_color(p.text_muted)
-                    .child(task.url.clone()),
-                task_id,
-                col_ix,
-            ),
             COL_STATUS_IX => Self::cell()
                 .children(Self::status_cell(
                     self.view.clone(),
@@ -293,7 +303,7 @@ impl TableDelegate for TaskTableDelegate {
                 task_id,
                 col_ix,
             ),
-            _ => selectable_cell(
+            COL_CREATED_IX => selectable_cell(
                 self.view.clone(),
                 div()
                     .text_color(p.text_muted)
@@ -301,6 +311,7 @@ impl TableDelegate for TaskTableDelegate {
                 task_id,
                 col_ix,
             ),
+            _ => div().into_any_element(),
         };
         cell.into_any_element()
     }
@@ -326,7 +337,6 @@ impl TableDelegate for TaskTableDelegate {
             COL_INDEX_IX => (row_ix + 1).to_string(),
             COL_NAME_IX => task.file_name.clone(),
             COL_SIZE_IX => i18n::format_size(task.total_size),
-            COL_URL_IX => task.url.clone(),
             COL_SPEED_IX => i18n::format_speed(self.data.speeds.get(&task.id).copied().unwrap_or(0)),
             COL_ELAPSED_IX => i18n::format_elapsed(task.elapsed_ms),
             COL_CREATED_IX => task.created_at.chars().take(10).collect(),

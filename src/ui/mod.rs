@@ -15,7 +15,8 @@ use crate::platform::tray::TrayCommand;
 use main_window::MainView;
 
 /// 主窗口默认尺寸与最小尺寸。
-/// 最小宽度 960px：保证顶部工具栏与任务表格 9 列（合计约 938px）完整显示。
+/// 最小宽度 960px：保证顶部工具栏与表格固定列（勾选/序号/大小/状态/速度/耗时/日期）完整显示；
+/// 文件名列按剩余宽度自适应，窗口拉宽时表格铺满、文件名完整显示。
 pub fn main_window_options(cx: &App) -> WindowOptions {
     let bounds = Bounds::centered(None, size(px(1000.0), px(640.0)), cx);
     WindowOptions {

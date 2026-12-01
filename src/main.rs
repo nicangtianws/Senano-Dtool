@@ -3,6 +3,9 @@
 //! 启动流程见设计文档 5.1 节：
 //! 单实例互斥 → 初始化数据目录/数据库 → 加载设置 → 启动引擎/托盘 → 进入 UI 主循环。
 
+// release 为 GUI 子系统（不弹控制台）；debug 保留控制台便于查看日志。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -15,26 +18,54 @@ const SINGLE_INSTANCE_MUTEX: &str = "senano-dltool.single-instance";
 /// 第二实例激活事件名称（设计文档 4.8 节）。
 const ACTIVATION_EVENT: &str = "senano-dltool.activation";
 
+/// 初始化日志。
+///
+/// - debug：输出到控制台（info）。
+/// - release：GUI 子系统无控制台，默认 warn 并追加到 `%APPDATA%/<应用名>/app.log`；
+///   超过 2 MB 时轮转为 `app.log.1`（只保留一份旧日志）。
+fn init_logging() {
+    let default_filter = if cfg!(debug_assertions) { "info" } else { "warn" };
+    let mut builder =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_filter));
+    builder.format(|buf, record| {
+        if record.target().is_empty() {
+            return Ok(());
+        }
+        writeln!(
+            buf,
+            "[{} {} {}] {}",
+            buf.timestamp(),
+            record.level(),
+            record.target(),
+            record.args()
+        )
+    });
+
+    if !cfg!(debug_assertions) {
+        if let Ok(dir) = store::db::data_dir() {
+            let path = dir.join("app.log");
+            let too_large = std::fs::metadata(&path)
+                .map(|m| m.len() > 2 * 1024 * 1024)
+                .unwrap_or(false);
+            if too_large {
+                let _ = std::fs::rename(&path, dir.join("app.log.1"));
+            }
+            if let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                builder.target(env_logger::Target::Pipe(Box::new(file)));
+            }
+        }
+    }
+
+    builder.init();
+}
+
 fn main() -> Result<()> {
     // 日志：开发期 info，release 默认 warn（设计文档 4.8 节）。
-    // 自定义格式：过滤 target 为空的记录——gpui 的 log_err 在非 crates/ 源码布局下
-    // target 为空，窗口关闭时 DestroyWindow 重复销毁产生的“无效的窗口句柄”噪音无实际影响。
-    let default_filter = if cfg!(debug_assertions) { "info" } else { "warn" };
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(default_filter))
-        .format(|buf, record| {
-            if record.target().is_empty() {
-                return Ok(());
-            }
-            writeln!(
-                buf,
-                "[{} {} {}] {}",
-                buf.timestamp(),
-                record.level(),
-                record.target(),
-                record.args()
-            )
-        })
-        .init();
+    init_logging();
 
     // 1. 单实例检查：已有实例运行时触发激活事件并退出（设计文档 4.8）
     let _instance_guard = match platform::SingleInstance::acquire(SINGLE_INSTANCE_MUTEX)? {

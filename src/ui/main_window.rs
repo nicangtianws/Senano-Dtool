@@ -78,6 +78,10 @@ pub struct MainView {
 
     // 任务表格（DataTable 实体的创建同样需要 Window，故首次渲染时创建）
     table: Option<Entity<TableState<TaskTableDelegate>>>,
+    /// 文件名列当前宽度（随窗口宽度重算；0 表示尚未计算）
+    table_name_width: f32,
+    /// 是否已注册窗口尺寸变化监听（窗口销毁后重置）
+    bounds_observed: bool,
 }
 
 struct Inputs {
@@ -136,6 +140,8 @@ impl MainView {
             settings_panel: None,
             inputs: None,
             table: None,
+            table_name_width: 0.,
+            bounds_observed: false,
         }
     }
 
@@ -252,6 +258,8 @@ impl MainView {
         if let Some(handle) = &self.window_handle {
             if handle.window_id() == id {
                 self.window_handle = None;
+                self.bounds_observed = false;
+                self.table_name_width = 0.;
                 self.release_ui_caches();
                 log::info!("主窗口已销毁，UI 资源已释放");
                 cx.notify();
@@ -412,7 +420,25 @@ impl MainView {
             selected: self.selected,
             lang: self.lang,
             palette: *self.palette.read().unwrap(),
+            name_width: self.table_name_width,
         }
+    }
+
+    /// 窗口尺寸变化时重算文件名列宽度，并刷新表格列定义。
+    fn update_table_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name_width =
+            super::task_table::name_column_width(window.viewport_size().width.as_f32());
+        if (self.table_name_width - name_width).abs() < 0.5 {
+            return;
+        }
+        self.table_name_width = name_width;
+        if let Some(table) = self.table.clone() {
+            table.update(cx, |state, cx| {
+                state.delegate_mut().data.name_width = name_width;
+                state.refresh(cx);
+            });
+        }
+        cx.notify();
     }
 
     /// 获取表格实体（首次渲染时创建：`TableState::new` 需要 `&mut Window`）。
@@ -760,15 +786,19 @@ impl MainView {
                 },
             ))
             .child(div().flex_1().min_w(px(4.)))
-            .child(button(
-                format!("◐ {}", i18n::tr("toolbar_theme", lang)),
+            .child(icon_button(
+                "toolbar-theme",
+                "◐",
+                i18n::tr("toolbar_theme", lang).to_string(),
                 p,
                 move |_, _, cx| {
                     theme_view.update(cx, |this, cx| this.on_theme_clicked(cx))
                 },
             ))
-            .child(button(
-                format!("⚙ {}", i18n::tr("toolbar_settings", lang)),
+            .child(icon_button(
+                "toolbar-settings",
+                "⚙",
+                i18n::tr("toolbar_settings", lang).to_string(),
                 p,
                 move |_, _, cx| {
                     settings_view.update(cx, |this, cx| this.on_settings_clicked(cx))
@@ -845,9 +875,33 @@ impl MainView {
 
     /// 任务表格：表头对齐、列宽、虚拟滚动交给 gpui-component 的 DataTable，
     /// 单元格内容（勾选框/进度条/操作按钮）由 `TaskTableDelegate` 提供。
+    ///
+    /// 文件名列宽度按窗口可视宽度动态计算（其余列固定），窗口拉宽后文件名列随之变宽，
+    /// 列总宽铺满表格区域；窗口尺寸变化由 `observe_window_bounds` 监听。
     fn render_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = *self.palette.read().unwrap();
+
+        let name_width =
+            super::task_table::name_column_width(window.viewport_size().width.as_f32());
+        let existed = self.table.is_some();
+        let width_changed = (self.table_name_width - name_width).abs() >= 0.5;
+        self.table_name_width = name_width;
+
+        if !self.bounds_observed {
+            self.bounds_observed = true;
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.update_table_width(window, cx);
+            })
+            .detach();
+        }
+
         let table = self.ensure_table(window, cx);
+        if existed && width_changed {
+            table.update(cx, |state, cx| {
+                state.delegate_mut().data.name_width = name_width;
+                state.refresh(cx);
+            });
+        }
 
         div()
             .flex_1()
@@ -1025,7 +1079,7 @@ impl MainView {
                     )
                     .child(
                         div().flex().gap_2().items_center()
-                            .child(div().flex_none().text_color(p.text_muted).child(i18n::tr("status_paused", lang).to_string() + ":"))
+                            .child(div().flex_none().text_color(p.text_muted).child(format!("{}:", i18n::tr("detail_task_status", lang))))
                             .child(div().truncate().text_color(p.text).child(i18n::tr(
                                 match status {
                                     crate::app::events::TaskStatus::Waiting => "status_waiting",
@@ -1499,6 +1553,36 @@ fn button(
         .hover(|s| s.bg(p.surface_hover))
         .active(|s| s.opacity(0.8))
         .child(label)
+        .on_click(on_click)
+}
+
+/// 纯图标按钮（工具栏右侧主题/设置）：固定方形、悬停 tooltip。
+fn icon_button(
+    id: &'static str,
+    icon: &'static str,
+    label: String,
+    p: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let tip = label.clone();
+    div()
+        .id(id)
+        .size(px(30.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .border_1()
+        .border_color(p.border)
+        .bg(p.surface)
+        .text_color(p.text)
+        .text_lg()
+        .cursor_pointer()
+        .hover(|s| s.bg(p.surface_hover))
+        .active(|s| s.opacity(0.8))
+        .aria_label(label)
+        .child(icon)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         .on_click(on_click)
 }
 

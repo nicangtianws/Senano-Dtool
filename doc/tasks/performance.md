@@ -2,11 +2,11 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 版本 | v1.0 |
+| 版本 | v1.1 |
 | 日期 | 2026-11-25 |
 | 关联设计 | `doc/design/性能优化方案.md`（v1.3，含 P0/P1 实测与 IME 复现结论） |
 | 关联需求 | `doc/design/需求文档.md` 4.1 节 NFR-01~NFR-07 |
-| 状态 | **P0 全部完成；P1 除 P1-1（框架层）外全部完成** |
+| 状态 | **P0 全部完成；P1 除 P1-1（框架层）外全部完成；M5 验收与发布完成** |
 
 ---
 
@@ -155,19 +155,69 @@
 3. **隐藏清空搜索**：P1-2 的有意取舍；如果希望关闭到托盘后保留搜索词，可不释放 `inputs`，但会保留少量文本布局缓存。
 4. **任务级 Client**：代理/UA 修改对**新任务/重新继续的任务**生效；已在进行的连接不打断（与设计文档 4.3.7 一致）。
 5. **输入法内存**：Rime/Weasel 首次输入 +20 MB 属输入法成本，不计入应用泄漏；NFR-03 按专用工作集仍 ≤80 MB。
-6. **日志**：release 默认 warn；需要排查时用 `RUST_LOG=info cargo run --release`。
+6. **日志**：release 默认 warn，写入 `%APPDATA%/Senano Dtool/app.log`（超过 2 MB 轮转为 `app.log.1`）；`RUST_LOG=info` 可提升文件日志级别。
 
 ---
 
 ## 7. 回归命令
 
 ```powershell
-# 引擎测试
-cargo test --test engine_test
+# 全部测试（迁移/引擎/store；probe_check 为手动诊断，ignored）
+cargo test
 
 # 四项指标采样
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/mem-watch.ps1 -Seconds 60
 
 # 关闭→激活重开 ×5（要求 HWND 不变、Commit/GPU 走平）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/window-cycle-test.ps1 -Cycles 5
+
+# 冷启动时间（NFR-01）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/startup-time.ps1 -Runs 3
+
+# 发布打包（dist 目录，含 sha256 / 可选 zip）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1 -Version 0.1.0 -Zip
 ```
+
+---
+
+## 8. M5 验收与发布（2026-11-25）
+
+### 8.1 性能验收（release 发布包）
+
+| NFR | 实测 | 目标 | 结论 |
+| --- | --- | --- | --- |
+| NFR-01 冷启动 | 327 / 251 / 291 ms（3 次，平均 **290 ms**） | ≤2 s | ✅ |
+| NFR-02 前台内存 | WS **64.2 MB** / 专用 **24.8 MB** / 提交 110.6 MB / GPU 107.2 MB | ≤200 MB | ✅ |
+| NFR-03 后台驻留 | 关窗 5 s 后专用 **24.8 MB**（HWND 复用） | ≤80 MB | ✅ |
+| NFR-04 关窗释放 | UI 缓存立即释放；GPU 约 107 MB 仍常驻 | 5 s 内释放窗口资源 | 部分：GPU 释放依赖 P1-1（暂缓） |
+| NFR-05 进度刷新 | `Tick` 500 ms 节流；回归测试最大间隔 ≤900 ms | ≤500 ms | ✅（设计值 500 ms） |
+| NFR-07 写放大 | 任务+分块偏移单事务，1 次/秒 | ≥1 s/次、避免频繁写 | ✅ |
+
+> 启动测量脚本会先结束同名实例；3 次均为真实冷启动。之前出现的 2/3 次超时已定位为脚本只结束了 `senano-gpui-dltool-ai`、未结束发布包进程名 `SenanoDtool-0.1.0-win64`（单实例互斥导致新进程直接退出），脚本已修正；同时修复了 `SingleInstance` 未清零 `last error` 可能误判"已有实例"的问题。
+
+### 8.2 测试
+
+```
+cargo test
+  单元测试（migration）          2 passed
+  engine_test                   10 passed（含 tick 间隔、断连重试、404、Shutdown、暂停续传）
+  store_test                     2 passed（启动恢复、flush_progress 事务）
+  probe_check                    2 ignored（手动外网诊断）
+```
+
+### 8.3 发布打包
+
+| 项 | 内容 |
+| --- | --- |
+| 构建 | `cargo build --release`，`codegen-units=1` + `lto="thin"` + `strip="symbols"` |
+| 子系统 | release 使用 `windows_subsystem = "windows"`（无控制台），debug 保留控制台 |
+| 日志 | release 默认 warn → `%APPDATA%/Senano Dtool/app.log`，>2 MB 轮转（已验证 info 级别可写入） |
+| 产物 | `dist/SenanoDtool-0.1.0-win64.exe`（25.2 MB）、`SHA256SUMS.txt`、`SenanoDtool-0.1.0-win64.zip`（10.5 MB） |
+| 脚本 | `scripts/package.ps1`（构建/复制/校验/zip）、`scripts/startup-time.ps1`（NFR-01） |
+| 图标 | 构建期由 `build.rs` + `embed-resource` 嵌入 exe，分发包无需额外资源文件 |
+
+### 8.4 遗留
+
+1. **P1-1**：隐藏窗口的 GPU 资源释放（gpui 销毁路径 / `IDXGIDevice3::Trim`）仍暂缓；NFR-04 因此只能部分满足。
+2. **T-04**：更新检查的更新源地址待产品确定；当前为占位实现。
+3. 设置为主窗口浮层（P0-3），与需求文字"设置窗口"存在表述差异，已在方案中记录。

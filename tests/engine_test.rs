@@ -349,6 +349,54 @@ fn test_chunked_download_completes() {
     assert_eq!(hash(&downloaded), hash(&file), "下载内容与源文件不一致");
 }
 
+/// 测试 1b（M5/NFR-05）：进度事件（Tick）间隔应符合 500ms 节流预算。
+#[test]
+fn test_progress_tick_interval_within_budget() {
+    let file = make_file(16 * 1024 * 1024);
+    let server = TestServer::start(file);
+    // 放慢服务器，保证 2.2s 观察窗口内任务仍在下载
+    server.throttle_ms(20);
+    let env = TestEnv::new("tick-interval");
+    let dir = env._temp_dir.clone();
+    let id = env
+        .tasks
+        .add_task(
+            &server.url("/tick.bin"),
+            "tick.bin",
+            &dir.display().to_string(),
+            2,
+            -1,
+        )
+        .unwrap();
+
+    let start = Instant::now();
+    let mut last_tick: Option<Instant> = None;
+    let mut gaps: Vec<Duration> = Vec::new();
+    while start.elapsed() < Duration::from_millis(2200) {
+        if let Some(AppEvent::Tick { .. }) =
+            recv_event_timeout(&env.events, Duration::from_millis(80))
+        {
+            let now = Instant::now();
+            if let Some(prev) = last_tick {
+                gaps.push(now.duration_since(prev));
+            }
+            last_tick = Some(now);
+        }
+    }
+    env.tasks.pause(id);
+
+    assert!(
+        gaps.len() >= 2,
+        "观察窗口内 Tick 太少：{} 个间隔",
+        gaps.len()
+    );
+    let max_gap = gaps.iter().max().copied().unwrap();
+    assert!(
+        max_gap <= Duration::from_millis(900),
+        "Tick 间隔超过预算: {max_gap:?}（期望约 500ms）"
+    );
+}
+
 /// 测试 2：暂停后断点续传，进度不回退。
 #[test]
 fn test_pause_resume_resumes_from_offset() {

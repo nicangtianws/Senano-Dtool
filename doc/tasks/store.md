@@ -23,4 +23,5 @@
 
 ## M5 迁移扩展验证
 
-- [ ] [M5] 迁移机制演练：新增一版 schema 变更，验证 user_version 递增与旧库平滑升级
+- [x] [M5] 迁移机制演练：新增 v2（`idx_tasks_path` / `idx_tasks_status`），单测验证 v1 旧库升级后数据保留、`user_version` 递增、v2 索引创建、重复 migrate 幂等（`src/store/migration.rs`）
+- [x] [M5] 启动恢复与进度事务测试：`mark_unfinished_paused`（waiting/downloading → paused，completed 不变）与 `flush_progress` 单事务写入任务+分块偏移（`tests/store_test.rs`）

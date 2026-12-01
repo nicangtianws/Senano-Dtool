@@ -7,7 +7,9 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context as _, Result};
 use smol::channel::Sender;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, SetLastError,
+};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, ReleaseMutex, SetEvent, WaitForSingleObject, INFINITE,
 };
@@ -24,6 +26,9 @@ impl SingleInstance {
     /// - `Ok(None)`：已有实例在运行。
     pub fn acquire(name: &str) -> Result<Option<Self>> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        // CreateMutexW 成功但未创建新对象时会设置 ERROR_ALREADY_EXISTS；
+        // 若不清零 last error，之前调用遗留的 183 会被误判为“已有实例”。
+        unsafe { SetLastError(ERROR_SUCCESS) };
         let handle = unsafe {
             CreateMutexW(None, false, windows::core::PCWSTR(wide.as_ptr()))
                 .context("创建单实例互斥体失败")?
@@ -93,6 +98,7 @@ pub fn activation_listener(name: &str, tx: Sender<()>) -> Result<JoinHandle<()>>
 /// 返回 false 表示事件不存在（首实例未在运行）。
 pub fn signal_activation(name: &str) -> bool {
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe { SetLastError(ERROR_SUCCESS) };
     let handle = unsafe {
         match CreateEventW(None, false, false, windows::core::PCWSTR(wide.as_ptr())) {
             Ok(h) => h,
