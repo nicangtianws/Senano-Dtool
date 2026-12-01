@@ -3,6 +3,7 @@
 //! 现在作为主窗口内的浮层渲染（`MainView::render_settings_overlay`），
 //! 不再创建独立的 gpui 窗口，避免每个窗口一整套 D3D11 纹理。
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use gpui_kit::base::input::{Input, InputState};
@@ -30,6 +31,9 @@ pub struct SettingsView {
     latest_version: Arc<Mutex<Option<String>>>,
     lang: Lang,
     inputs: Option<SettingsInputs>,
+    /// 浏览选择目录后待写入只读输入框的路径（在下一帧拿到 Window 后 set_value，
+    /// 避免重建全部输入框导致其他未保存的编辑丢失）。
+    pending_download_dir: Option<PathBuf>,
 }
 
 struct SettingsInputs {
@@ -56,6 +60,7 @@ impl SettingsView {
             latest_version,
             lang,
             inputs: None,
+            pending_download_dir: None,
         }
     }
 
@@ -145,8 +150,46 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// 选择“默认保存路径”：仅允许选择文件夹，路径展示框只读。
+    fn on_pick_download_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(i18n::tr("add_pick_dir_prompt", self.lang).into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else {
+                return;
+            };
+            let Some(dir) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = cx.update(|app| {
+                this.update(app, |this, cx| {
+                    if let Err(e) = this.settings.update(|s| s.download_dir = dir.clone()) {
+                        log::error!("保存默认保存路径失败: {e}");
+                    }
+                    // 下一帧在 ensure_inputs 里用 set_value 更新只读输入框，
+                    // 其他输入框（代理等）保持用户正在编辑的内容。
+                    this.pending_download_dir = Some(dir);
+                    cx.notify();
+                })
+            });
+        })
+        .detach();
+    }
+
     fn ensure_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.inputs.is_some() {
+        if let Some(inputs) = &self.inputs {
+            // 只更新只读的保存路径，其余输入框保持原样（不清空未保存的编辑）。
+            if let Some(dir) = self.pending_download_dir.take() {
+                let state = inputs.download_dir.clone();
+                state.update(cx, |state, cx| {
+                    state.set_value(dir.to_string_lossy().into_owned(), window, cx);
+                });
+                cx.notify();
+            }
             return;
         }
         let settings = self.settings.get();
@@ -155,9 +198,15 @@ impl SettingsView {
             state.set_value(settings.default_threads.to_string(), window, cx);
             state
         });
+        // 只读输入框：不可编辑，但保留鼠标框选/复制能力
         let download_dir = cx.new(|cx| {
             let mut state = InputState::new(window, cx);
-            state.set_value(settings.download_dir.to_string_lossy().into_owned(), window, cx);
+            state.set_readonly(true, cx);
+            state.set_value(
+                settings.download_dir.to_string_lossy().into_owned(),
+                window,
+                cx,
+            );
             state
         });
         let proxy_host = cx.new(|cx| {
@@ -182,15 +231,6 @@ impl SettingsView {
             let value = input.read(cx).value().to_string();
             if let Ok(v) = value.parse::<u32>() {
                 let _ = settings_service.update(|s| s.default_threads = v.clamp(1, 32));
-                this.notify_inputs(cx);
-            }
-        })
-        .detach();
-        let settings_service = self.settings.clone();
-        cx.observe(&download_dir, move |this, input, cx| {
-            let value = input.read(cx).value().to_string();
-            if !value.is_empty() {
-                let _ = settings_service.update(|s| s.download_dir = std::path::PathBuf::from(value));
                 this.notify_inputs(cx);
             }
         })
@@ -375,6 +415,7 @@ impl Render for SettingsView {
         let proxy_type_view = view.clone();
         let update_view = view.clone();
         let homepage_view = view.clone();
+        let browse_view = view.clone();
 
         let threads_input = self.inputs.as_ref().map(|i| i.threads.clone());
         let dir_input = self.inputs.as_ref().map(|i| i.download_dir.clone());
@@ -444,7 +485,26 @@ impl Render for SettingsView {
                     ))
                     .child(self.render_row(
                         "settings_download_dir",
-                        input_box(dir_input, p),
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                // 只读输入框：不可编辑，但可以鼠标框选/复制；
+                                // 路径只能通过右侧“浏览...”选择目录来修改
+                                input_box_flex(dir_input, p),
+                            )
+                            .child(button(
+                                i18n::tr("add_browse", lang),
+                                p,
+                                move |_, _, cx| {
+                                    browse_view.update(cx, |this, cx| {
+                                        this.on_pick_download_dir(cx)
+                                    })
+                                },
+                            )),
                     ))
                     // ---- 代理 ----
                     .child(section_title(i18n::tr("settings_proxy", lang), p))
@@ -573,4 +633,47 @@ fn input_box(state: Option<Entity<InputState>>, p: Palette) -> Div {
                 .map(|s| Input::new(&s).into_any_element())
                 .unwrap_or_else(|| div().into_any_element()),
         )
+}
+
+/// 自适应宽度的输入框（用于默认保存路径 + 右侧浏览按钮）。
+fn input_box_flex(state: Option<Entity<InputState>>, p: Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .border_1()
+        .border_color(p.border)
+        .rounded_sm()
+        .px_2()
+        .py_1()
+        .bg(p.bg)
+        .text_color(p.text)
+        .child(
+            state
+                .map(|s| Input::new(&s).into_any_element())
+                .unwrap_or_else(|| div().into_any_element()),
+        )
+}
+
+/// 行内次级按钮（如默认保存路径右侧的“浏览...”）。
+fn button(
+    label: impl Into<String>,
+    p: Palette,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    div()
+        .id(label.clone())
+        .flex_none()
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .border_1()
+        .border_color(p.border)
+        .bg(p.surface)
+        .text_color(p.text)
+        .cursor_pointer()
+        .hover(|s| s.bg(p.surface_hover))
+        .active(|s| s.opacity(0.8))
+        .child(label)
+        .on_click(on_click)
 }

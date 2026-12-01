@@ -45,6 +45,8 @@ pub struct Palette {
     pub progress_track: Rgba,
     /// 弹窗遮罩
     pub overlay: Rgba,
+    /// 文本选中底色（半透明，需与输入框底色明显区分）
+    pub selection: Rgba,
 }
 
 impl Palette {
@@ -69,6 +71,8 @@ impl Palette {
             progress: rgb(0xC18A65),
             progress_track: rgb(0x514139),
             overlay: rgba(0x00000099),
+            // 深色下的选中底色：沿用主题的咖啡色主色（半透明，选中文字仍清晰）
+            selection: rgba(0xC18A6566),
         }
     }
 
@@ -93,6 +97,8 @@ impl Palette {
             progress: rgb(0xC58B62),
             progress_track: rgb(0xF0E4D9),
             overlay: rgba(0x49372F55),
+            // 浅色下的选中底色：奶茶咖啡色，和奶油底色同色系
+            selection: rgba(0xA66F5066),
         }
     }
 }
@@ -147,7 +153,8 @@ pub fn apply_component_theme(cx: &mut App, theme_name: &str, p: &Palette) {
     let t = Theme::global_mut(cx);
     t.border = p.border.into();
     t.muted_foreground = p.text_muted.into();
-    t.selection = p.primary.into();
+    // 文本选中底色沿用主题咖啡色系的半透明色（不要用不透明主色，否则选中文字会看不清）
+    t.selection = p.selection.into();
     t.table_hover = p.surface_hover.into();
     t.table_row_border = p.border.into();
     t.table_head_foreground = p.text_muted.into();
@@ -157,9 +164,22 @@ pub fn apply_component_theme(cx: &mut App, theme_name: &str, p: &Palette) {
     let surface: Hsla = p.surface.into();
     let selected: Hsla = p.selected.into();
     let primary: Hsla = p.primary.into();
+    let selection: Hsla = p.selection.into();
     t.tokens.table = bg.into();
     t.tokens.table_head = surface.into();
     t.tokens.table_even = surface.into();
     t.tokens.table_active = selected.into();
     t.tokens.accent = primary.into();
+    // 部分组件（如文本选择）走 legacy ThemeTokens，需同步
+    t.tokens.selection = selection.into();
+
+    // 输入框在 `InputEditorStyle::resolved` 时用 Base 层的 SemanticThemeTokens
+    // 兜底；`Theme::change` 只会在调用前同步一次 Base，这里补上选中色，
+    // 保证浅色/深色下文本框选中都使用同一套咖啡色高亮。
+    let base = gpui_kit::base::Theme::global_mut(cx);
+    base.tokens.colors.selection = selection;
+    // gpui-base 的输入框在 `InputEditorStyle::resolved` 里用 `colors.accent`
+    // 作为选中底色的兜底来源（并固定 alpha=0.4），因此这里也把 accent 设为
+    // 咖啡色选中色，确保所有文本框框选都清晰可见且与主题一致。
+    base.tokens.colors.accent = selection;
 }
