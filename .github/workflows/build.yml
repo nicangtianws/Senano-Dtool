@@ -2,10 +2,11 @@ name: Build
 
 # 构建脚本：Linux / Windows 平台的 release 构建、测试、打包与产物上传。
 #
-# 触发方式：
-#   - push / pull_request：矩阵构建（ubuntu-latest / windows-latest），上传构建产物；
-#   - 标签 v*：构建完成后自动发布 GitHub Release（软体 + 合并后的 SHA256SUMS.txt）；
-#   - workflow_dispatch：手动触发，可选覆盖版本号（默认取 Cargo.toml 的 version）。
+# 当前为临时调试策略（feat/build 分支）：
+#   - 仅 push 到 feat/build 触发；保留 workflow_dispatch 手动触发（可覆盖版本号）；
+#   - 暂只构建 Linux（Windows 打包已屏蔽，见矩阵注释）。
+# 恢复线上策略时：push.branches 改回 [main, master]、恢复 tags / pull_request、
+# 矩阵恢复 windows-latest 条目。
 #
 # 产物命名（沿用 scripts/package.ps1 的约定）：
 #   - Windows: SenanoDtool-<Version>-win64.exe（便携版）/ .zip
@@ -15,9 +16,7 @@ name: Build
 
 on:
   push:
-    branches: [main, master]
-    tags: ["v*"]
-  pull_request:
+    branches: [feat/build]
   workflow_dispatch:
     inputs:
       version:
@@ -46,8 +45,9 @@ jobs:
         include:
           - os: ubuntu-latest
             suffix: linux-x86_64
-          - os: windows-latest
-            suffix: win64
+          # 暂时屏蔽 Windows 打包（Windows 构建/NSIS 已验证通过，恢复时取消下面两行注释）
+          # - os: windows-latest
+          #   suffix: win64
     steps:
       - uses: actions/checkout@v4
 
@@ -64,7 +64,7 @@ jobs:
             libwayland-dev \
             libx11-dev libx11-xcb-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
-            libxcb-xfixes0-dev libxcb-cursor0-dev libxcb-xkb-dev \
+            libxcb-xfixes0-dev libxcb-cursor-dev libxcb-xkb-dev \
             libxkbcommon-dev libxkbcommon-x11-dev \
             libgtk-3-dev libvulkan1
 
