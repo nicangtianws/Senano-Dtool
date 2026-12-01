@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use senano_gpui_dltool_ai::store::db::{Database, TaskSort};
+use senano_dtool::store::db::{Database, TaskSort};
 
 fn temp_db(name: &str) -> (std::path::PathBuf, Database) {
     let dir = std::env::temp_dir().join(format!("dltool-store-{}-{name}", std::process::id()));

@@ -13,13 +13,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use senano_gpui_dltool_ai::app::events::{AppEvent, TaskStatus};
-use senano_gpui_dltool_ai::app::settings::SettingsService;
-use senano_gpui_dltool_ai::app::task_manager::TaskManager;
-use senano_gpui_dltool_ai::engine::Scheduler;
-use senano_gpui_dltool_ai::engine::HttpOptions;
-use senano_gpui_dltool_ai::engine::downloader::{ChunkResult, ChunkSpec};
-use senano_gpui_dltool_ai::store::db::Database;
+use senano_dtool::app::events::{AppEvent, TaskStatus};
+use senano_dtool::app::settings::SettingsService;
+use senano_dtool::app::task_manager::TaskManager;
+use senano_dtool::engine::Scheduler;
+use senano_dtool::engine::HttpOptions;
+use senano_dtool::engine::downloader::{ChunkResult, ChunkSpec};
+use senano_dtool::store::db::Database;
 
 /// 简易测试服务器：支持 HEAD/GET + Range（bytes=a-b / bytes=a-）。
 struct TestServer {
@@ -541,7 +541,7 @@ fn test_custom_user_agent_is_sent() {
         proxy: None,
         user_agent: "my-custom-agent/9.9".to_string(),
     };
-    let _ = senano_gpui_dltool_ai::engine::downloader::probe(
+    let _ = senano_dtool::engine::downloader::probe(
         &format!("http://{addr}/file.bin"),
         http,
     );
@@ -574,7 +574,7 @@ fn test_complete_chunk_skips_http_request() {
         start: 0,
         end: Some(99),
     };
-    let result = senano_gpui_dltool_ai::engine::downloader::download_chunk(
+    let result = senano_dtool::engine::downloader::download_chunk(
         1,
         &format!("http://{addr}/file.bin"),
         &part_path,
@@ -583,7 +583,7 @@ fn test_complete_chunk_skips_http_request() {
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicU64::new(100)),
         Arc::new(AtomicU64::new(100)),
-        senano_gpui_dltool_ai::engine::downloader::build_client(&HttpOptions::default()).unwrap(),
+        senano_dtool::engine::downloader::build_client(&HttpOptions::default()).unwrap(),
         db,
     );
     assert!(
