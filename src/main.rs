@@ -10,8 +10,8 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use senano_gpui_dltool_ai::app::{SettingsService, SharedState};
-use senano_gpui_dltool_ai::{app, engine, platform, store, ui};
+use senano_dtool::app::{SettingsService, SharedState};
+use senano_dtool::{app, engine, platform, store, ui};
 
 /// 单实例互斥体名称（Windows 命名互斥体，设计文档 5.1 节）。
 const SINGLE_INSTANCE_MUTEX: &str = "senano-dltool.single-instance";

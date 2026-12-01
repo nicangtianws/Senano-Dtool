@@ -87,7 +87,7 @@ impl Palette {
             accent: rgb(0xD99B43),
             link: rgb(0xA66F50),
             danger: rgb(0xD77F7F),
-            on_danger: rgb(0x49372F),
+            on_danger: rgb(0xFFF9F2),
             success: rgb(0x82A889),
             paused: rgb(0xC9A46B),
             progress: rgb(0xC58B62),

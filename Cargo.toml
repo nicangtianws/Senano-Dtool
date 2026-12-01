@@ -1,5 +1,5 @@
 [package]
-name = "senano-gpui-dltool-ai"
+name = "senano-dtool"
 version = "0.1.0"
 edition = "2024"
 
