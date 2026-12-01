@@ -9,7 +9,7 @@ Usage:
   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/startup-time.ps1 -Runs 5
 #>
 param(
-    [string]$ExePath = (Join-Path $PSScriptRoot '..\target\release\senano-gpui-dltool-ai.exe'),
+    [string]$ExePath = (Join-Path $PSScriptRoot '..\target\release\senano-dtool.exe'),
     [int]$Runs = 3
 )
 
@@ -49,7 +49,7 @@ $ExePath = (Resolve-Path $ExePath).Path
 $results = @()
 
 for ($i = 1; $i -le $Runs; $i++) {
-    $names = @([IO.Path]::GetFileNameWithoutExtension($ExePath), 'senano-gpui-dltool-ai') | Select-Object -Unique
+    $names = @([IO.Path]::GetFileNameWithoutExtension($ExePath), 'senano-dtool', 'senano-gpui-dltool-ai') | Select-Object -Unique
     foreach ($n in $names) {
         Get-Process -Name $n -ErrorAction SilentlyContinue | Stop-Process -Force
     }

@@ -13,8 +13,8 @@ Usage:
   powershell -ExecutionPolicy Bypass -File scripts/window-cycle-test.ps1 -Cycles 5
 #>
 param(
-    [string]$Name = 'senano-gpui-dltool-ai',
-    [string]$ExePath = (Join-Path $PSScriptRoot '..\target\release\senano-gpui-dltool-ai.exe'),
+    [string]$Name = 'senano-dtool',
+    [string]$ExePath = (Join-Path $PSScriptRoot '..\target\release\senano-dtool.exe'),
     [int]$Cycles = 5
 )
 

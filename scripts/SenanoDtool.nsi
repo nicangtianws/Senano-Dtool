@@ -1,7 +1,7 @@
-﻿; Senano Dtool  Windows 安装器（NSIS 3.x + Modern UI 2）
+; Senano Dtool  Windows 安装器（NSIS 3.x + Modern UI 2）
 ;
 ; 由 CI 调用 makensis 编译，关键路径与版本通过 /D 宏传入：
-;   makensis /DVERSION=0.1.0 /DSRC_EXE=D:\...\senano-gpui-dltool-ai.exe
+;   makensis /DVERSION=0.1.0 /DSRC_EXE=D:\...\senano-dtool.exe
 ;            /DSETUP_EXE=D:\...\SenanoDtool-0.1.0-win64-setup.exe SenanoDtool.nsi
 ;
 ; 设计为 per-user（免管理员）安装：
@@ -16,7 +16,7 @@ Unicode true
 
 ; ---- 编译期宏（缺省值便于本机手工测试；CI 一律通过 /D 覆盖）----
 !define APP_NAME    "Senano Dtool"
-!define APP_EXE     "senano-gpui-dltool-ai.exe"
+!define APP_EXE     "senano-dtool.exe"
 !define PUBLISHER   "Senano Dtool"
 !ifndef VERSION
   !define VERSION   "0.0.0"

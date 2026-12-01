@@ -1,17 +1,18 @@
 name: Build
 
-# 构建脚本：Linux / Windows 平台的 release 构建、测试、打包与产物上传。
+# 构建脚本：Windows 平台的 release 构建、测试、打包与产物上传（Linux 暂不构建）。
 #
 # 当前为临时调试策略（feat/build 分支）：
 #   - 仅 push 到 feat/build 触发；保留 workflow_dispatch 手动触发（可覆盖版本号）；
-#   - 暂只构建 Linux（Windows 打包已屏蔽，见矩阵注释）。
-# 恢复线上策略时：push.branches 改回 [main, master]、恢复 tags / pull_request、
-# 矩阵恢复 windows-latest 条目。
+#   - 目前只构建 Windows：应用代码为 Windows-only（platform 层未做 cfg 门控，
+#     且依赖 windows-future 在非 Windows 目标无法编译），Linux 移植暂缓。
+# 恢复线上策略时：恢复 push.branches=[main, master] / tags / pull_request、
+# 矩阵恢复 ubuntu-latest 条目（需先完成 Linux 移植与依赖 target 门控）。
 #
 # 产物命名（沿用 scripts/package.ps1 的约定）：
 #   - Windows: SenanoDtool-<Version>-win64.exe（便携版）/ .zip
 #              SenanoDtool-<Version>-win64-setup.exe（NSIS 安装器，scripts/SenanoDtool.nsi）
-#   - Linux:   SenanoDtool-<Version>-linux-x86_64 / .tar.gz
+#   - Linux:   SenanoDtool-<Version>-linux-x86_64 / .tar.gz（暂未启用）
 #   - 每个平台附一份 SHA256SUMS.txt（发布时合并为一份）
 
 on:
@@ -43,11 +44,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            suffix: linux-x86_64
-          # 暂时屏蔽 Windows 打包（Windows 构建/NSIS 已验证通过，恢复时取消下面两行注释）
-          # - os: windows-latest
-          #   suffix: win64
+          # 暂不构建 Linux：应用为 Windows-only（platform 层无 cfg 门控，
+          # windows-future 在非 Windows 目标也无法编译），恢复时取消下面两行注释
+          # - os: ubuntu-latest
+          #   suffix: linux-x86_64
+          - os: windows-latest
+            suffix: win64
     steps:
       - uses: actions/checkout@v4
 
@@ -97,7 +99,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          EXE="target/release/senano-gpui-dltool-ai"
+          EXE="target/release/senano-dtool"
           NAME="SenanoDtool-${VERSION}-${SUFFIX}"
           if [ "$RUNNER_OS" = "Windows" ]; then
             EXE="${EXE}.exe"
@@ -146,7 +148,7 @@ jobs:
           fi
 
           # 传入绝对路径，避免工作目录假设
-          SRC_EXE="$(cygpath -w "$(pwd)/target/release/senano-gpui-dltool-ai.exe")"
+          SRC_EXE="$(cygpath -w "$(pwd)/target/release/senano-dtool.exe")"
           OUT_EXE="$(cygpath -w "$(pwd)/dist/SenanoDtool-${VERSION}-win64-setup.exe")"
 
           (

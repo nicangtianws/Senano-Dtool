@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $running = Get-Process | Where-Object {
-        $_.ProcessName -like 'senano-gpui*' -or $_.ProcessName -like 'SenanoDtool*'
+        $_.ProcessName -like 'senano-dtool*' -or $_.ProcessName -like 'senano-gpui*' -or $_.ProcessName -like 'SenanoDtool*'
     }
     if ($running) {
         $names = ($running | Select-Object -ExpandProperty ProcessName -Unique) -join ', '
@@ -29,7 +29,7 @@ try {
         throw "cargo build --release failed with exit code $LASTEXITCODE"
     }
 
-    $exe = Join-Path (Get-Location) 'target\release\senano-gpui-dltool-ai.exe'
+    $exe = Join-Path (Get-Location) 'target\release\senano-dtool.exe'
     if (-not (Test-Path $exe)) {
         throw "release binary not found: $exe"
     }

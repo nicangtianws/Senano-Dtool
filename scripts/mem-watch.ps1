@@ -10,7 +10,7 @@ Usage:
   powershell -ExecutionPolicy Bypass -File scripts/mem-watch.ps1 -Seconds 120
 #>
 param(
-    [string]$Name = 'senano-gpui-dltool-ai',
+    [string]$Name = 'senano-dtool',
     [int]$Seconds = 60
 )
 
