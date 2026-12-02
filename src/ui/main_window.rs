@@ -3,6 +3,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 
 use anyhow::Result;
 use gpui_kit::base::input::{Input, InputState};
@@ -82,6 +86,14 @@ pub struct MainView {
     table_name_width: f32,
     /// 是否已注册窗口尺寸变化监听（窗口销毁后重置）
     bounds_observed: bool,
+    /// 当前窗口是否以“后台小尺寸”创建（用户打开时需要恢复常规尺寸）
+    background_window: bool,
+    /// 主窗口当前是否隐藏到托盘
+    hidden: bool,
+    /// 后台释放定时器代号：打开窗口/重新定时会自增，旧定时器发现代号不符就放弃
+    release_timer_gen: u64,
+    /// 正在执行“释放资源”重启，避免重复触发
+    releasing: bool,
 }
 
 struct Inputs {
@@ -142,6 +154,10 @@ impl MainView {
             table: None,
             table_name_width: 0.,
             bounds_observed: false,
+            background_window: false,
+            hidden: false,
+            release_timer_gen: 0,
+            releasing: false,
         }
     }
 
@@ -243,11 +259,95 @@ impl MainView {
         }
     }
 
-    /// 关闭到托盘：隐藏后释放 UI 缓存（表格委托快照 + 输入框布局缓存 + 设置面板）。
+    /// 关闭到托盘：隐藏后释放 UI 缓存，并启动“后台静默释放”定时器。
     pub fn on_hidden_to_tray(&mut self, cx: &mut Context<Self>) {
+        self.hidden = true;
         self.release_ui_caches();
         log::info!("主窗口已隐藏到托盘，UI 缓存已释放");
-        cx.notify();
+        // 隐藏窗口不再重绘，避免渲染路径把刚释放的表格/输入框又重建回来。
+        if !self.background_window {
+            self.arm_release_timer(cx);
+        }
+    }
+
+    /// 打开窗口/重新显示时取消后台释放定时器。
+    fn cancel_release_timer(&mut self) {
+        self.release_timer_gen = self.release_timer_gen.wrapping_add(1);
+    }
+
+    /// 在隐藏 30 分钟后真正释放资源（重启进程，OS 回收全部 GPU/堆内存）。
+    ///
+    /// 有活动下载（downloading/waiting）时不打断，30 分钟后再检查。
+    fn arm_release_timer(&mut self, cx: &mut Context<Self>) {
+        self.release_timer_gen = self.release_timer_gen.wrapping_add(1);
+        let generation = self.release_timer_gen;
+        let weak = self.self_ref.clone();
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(background_release_delay())
+                .await;
+            let _ = cx.update(|cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    if this.release_timer_gen != generation || !this.hidden {
+                        return;
+                    }
+                    if this.has_active_downloads() {
+                        log::info!("后台释放定时器触发，但仍有下载任务，30 分钟后再检查");
+                        this.arm_release_timer(cx);
+                        return;
+                    }
+                    this.restart_for_release();
+                });
+            });
+        })
+        .detach();
+    }
+
+    fn has_active_downloads(&self) -> bool {
+        self.tasks_list
+            .iter()
+            .any(|t| t.status == "downloading" || t.status == "waiting")
+    }
+
+    /// 启动一个等待本进程退出的替代实例，然后走正常退出流程。
+    ///
+    /// 进程退出后 OS 会回收隐藏窗口的 D3D11/GPU 与堆内存；新实例以 `--minimized`
+    /// 启动并用极小窗口常驻，后台占用回到最低。只在本进程退出后由替代实例接管
+    /// 单实例互斥体，因此不会互相抢锁。
+    fn restart_for_release(&mut self) {
+        if self.releasing {
+            return;
+        }
+        self.releasing = true;
+        self.release_timer_gen = self.release_timer_gen.wrapping_add(1);
+        let exe = std::env::current_exe().ok();
+        if let Some(exe) = exe {
+            let mut cmd = std::process::Command::new(exe);
+            cmd.arg("--relaunch-after")
+                .arg(std::process::id().to_string())
+                .arg("--minimized");
+            #[cfg(target_os = "windows")]
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            match cmd.spawn() {
+                Ok(child) => log::info!("已启动后台替代实例 PID={}", child.id()),
+                Err(e) => {
+                    log::error!("启动后台替代实例失败，取消本次释放: {e}");
+                    self.releasing = false;
+                    return;
+                }
+            }
+        } else {
+            self.releasing = false;
+            return;
+        }
+        log::info!("后台静默释放：退出当前进程，由替代实例接管");
+        // 正常退出：引擎落盘后发 ShutdownComplete，UI 收到后 cx.quit()。
+        self.scheduler.shutdown();
+        // 兜底：若退出流程卡住，6s 后强制结束（数据由 SQLite WAL 保证）。
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(6));
+            std::process::exit(0);
+        });
     }
 
     /// 窗口关闭回调（App 级 on_window_closed 转发）。
@@ -260,6 +360,9 @@ impl MainView {
                 self.window_handle = None;
                 self.bounds_observed = false;
                 self.table_name_width = 0.;
+                self.hidden = true;
+                self.background_window = false;
+                self.cancel_release_timer();
                 self.release_ui_caches();
                 log::info!("主窗口已销毁，UI 资源已释放");
                 cx.notify();
@@ -272,25 +375,65 @@ impl MainView {
     /// 静态方法：不能在视图更新（update 租约）期间调用，
     /// 否则打开窗口触发的渲染会重入更新导致 panic。
     pub fn ensure_window(cx: &mut App, view: &Entity<Self>) {
+        Self::ensure_window_opts(cx, view, false);
+    }
+
+    /// 创建/显示主窗口。`background=true` 时以极小尺寸创建，供托盘/自启常驻，
+    /// 避免在后台占用整套全尺寸 D3D 纹理；用户打开时再恢复常规尺寸。
+    pub fn ensure_window_opts(cx: &mut App, view: &Entity<Self>, background: bool) {
         let handle = {
             let state = view.read(cx);
             state.window_handle.clone()
         };
         if let Some(handle) = handle {
-            // 窗口仍存活（可能是 SW_HIDE 的驻留窗口）→ 显示并置前
-            if handle
-                .update(cx, |_, window, _| {
-                    // 注意：activate_window() 只会从"最小化"恢复，不会显示 SW_HIDE 的窗口
-                    set_native_window_visible(window, true);
-                    window.activate_window();
-                })
-                .is_ok()
-            {
-                return;
+            let background_window = view.read(cx).background_window;
+            view.update(cx, |v, _| {
+                v.cancel_release_timer();
+                v.hidden = false;
+                if background_window {
+                    v.background_window = false;
+                }
+            });
+            if background_window {
+                // 后台小窗口放大：必须走 gpui 的 resize（异步派发 SetWindowPos），
+                // 让 WM_SIZE 在 update 之外处理；在 update 内同步 SetWindowPos
+                // 会丢失尺寸更新，视口停留在 200×200，画面只铺左上角。
+                // 放大后再显示，避免用户看到 200×200 的一帧闪烁。
+                let show_handle = handle.clone();
+                if handle
+                    .update(cx, |_, window, _| {
+                        window.resize(size(px(1000.0), px(640.0)));
+                    })
+                    .is_ok()
+                {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                        let _ = show_handle.update(cx, |_, window, _| {
+                            set_native_window_visible(window, true);
+                            window.activate_window();
+                        });
+                    })
+                    .detach();
+                    return;
+                }
+            } else {
+                // 窗口仍存活（可能是 SW_HIDE 的驻留窗口）→ 显示并置前
+                if handle
+                    .update(cx, |_, window, _| {
+                        // 注意：activate_window() 只会从"最小化"恢复，不会显示 SW_HIDE 的窗口
+                        set_native_window_visible(window, true);
+                        window.activate_window();
+                    })
+                    .is_ok()
+                {
+                    return;
+                }
             }
             view.update(cx, |v, _| v.window_handle = None);
         }
-        let options = super::main_window_options(cx);
+        let options = super::main_window_options(cx, background);
         let entity = view.clone();
         let hide_entity = entity.clone();
         match gpui_kit::open_window(options, cx, move |window, app| {
@@ -306,15 +449,27 @@ impl MainView {
             entity.clone()
         }) {
             Ok((any_handle, _)) => {
-                view.update(cx, |v, _| v.window_handle = Some(any_handle));
+                view.update(cx, |v, _| {
+                    v.window_handle = Some(any_handle);
+                    v.background_window = background;
+                    v.hidden = background;
+                    v.cancel_release_timer();
+                });
             }
             Err(e) => log::error!("打开主窗口失败: {e}"),
         }
     }
 
     /// 隐藏主窗口（`--minimized` 自启时使用；不销毁，保留 HWND 作为后台唤醒句柄）。
+    ///
+    /// 注意：这里不启动 30 分钟释放定时器——后台小窗口本身已是最低占用，
+    /// 再次重启只会造成无意义的进程抖动。定时器只在“用户打开过、再关闭”后启动。
     pub fn hide_window(cx: &mut App, view: &Entity<Self>) {
         let handle = view.read(cx).window_handle.clone();
+        view.update(cx, |v, _| {
+            v.hidden = true;
+            v.cancel_release_timer();
+        });
         if let Some(handle) = handle {
             let _ = handle.update(cx, |_, window, _| set_native_window_visible(window, false));
         }
@@ -1734,3 +1889,13 @@ fn set_native_window_visible(window: &mut Window, visible: bool) {
 
 #[cfg(not(target_os = "windows"))]
 fn set_native_window_visible(_window: &mut Window, _visible: bool) {}
+
+/// 隐藏 30 分钟后真正释放资源（重启进程）；可用环境变量覆盖，便于验证。
+fn background_release_delay() -> Duration {
+    std::env::var("SENANO_BG_RELEASE_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .filter(|s| *s > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(30 * 60))
+}
