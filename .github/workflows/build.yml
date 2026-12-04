@@ -82,7 +82,11 @@ jobs:
           else
             VERSION="$(sed -nE 's/^version[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' Cargo.toml | head -1)"
           fi
+          VERSION_NORM="${VERSION#v}"
+          echo "VERSION=${VERSION}"
+          echo "VERSION_NORM=${VERSION_NORM}"
           echo "VERSION=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "VERSION_NORM=${VERSION_NORM}" >> "$GITHUB_OUTPUT"
 
       - name: Build release
         run: cargo build --release
@@ -94,13 +98,13 @@ jobs:
       - name: Stage artifacts
         id: stage
         env:
-          VERSION: ${{ steps.version.outputs.VERSION }}
+          VERSION_NORM: ${{ steps.version.outputs.VERSION_NORM }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
           set -euo pipefail
           mkdir -p dist
           EXE="target/release/senano-dtool"
-          NAME="SenanoDtool-${VERSION}-${SUFFIX}"
+          NAME="SenanoDtool-${VERSION_NORM}-${SUFFIX}"
           if [ "$RUNNER_OS" = "Windows" ]; then
             EXE="${EXE}.exe"
             ARTIFACT="dist/${NAME}.exe"
@@ -131,11 +135,12 @@ jobs:
       - name: Build NSIS installer
         if: matrix.os == 'windows-latest'
         env:
-          VERSION: ${{ steps.version.outputs.VERSION }}
+          VERSION_NORM: ${{ steps.version.outputs.VERSION_NORM }}
         run: |
           set -euo pipefail
-          # MSYS 会把 /Dxxx 误判为路径导致吞掉参数，这里显式关闭路径转换
           export MSYS_NO_PATHCONV=1
+
+          echo "VERSION_NORM=${VERSION_NORM}"
 
           MAKENSIS=""
           for c in "/c/Program Files (x86)/NSIS/makensis.exe" "/c/Program Files/NSIS/makensis.exe"; do
@@ -149,18 +154,18 @@ jobs:
 
           # 传入绝对路径，避免工作目录假设
           SRC_EXE="$(cygpath -w "$(pwd)/target/release/senano-dtool.exe")"
-          OUT_EXE="$(cygpath -w "$(pwd)/dist/SenanoDtool-${VERSION}-win64-setup.exe")"
+          OUT_EXE="$(cygpath -w "$(pwd)/dist/SenanoDtool-${VERSION_NORM}-win64-setup.exe")"
 
           (
             cd scripts
-            "$MAKENSIS" "/DVERSION=${VERSION}" "/DSRC_EXE=${SRC_EXE}" "/DSETUP_EXE=${OUT_EXE}" SenanoDtool.nsi
+            "$MAKENSIS" "/DVERSION=${VERSION_NORM}" "/DSRC_EXE=${SRC_EXE}" "/DSETUP_EXE=${OUT_EXE}" SenanoDtool.nsi
           )
 
           # 把安装器补进清单（便携版仍在 dist/SHA256SUMS.txt 中）
-          sha256sum "dist/SenanoDtool-${VERSION}-win64-setup.exe" |
-            sed "s|dist/SenanoDtool-${VERSION}-win64-setup.exe|SenanoDtool-${VERSION}-win64-setup.exe|" \
+          sha256sum "dist/SenanoDtool-${VERSION_NORM}-win64-setup.exe" |
+            sed "s|dist/SenanoDtool-${VERSION_NORM}-win64-setup.exe|SenanoDtool-${VERSION_NORM}-win64-setup.exe|" \
               >> "dist/SHA256SUMS.txt"
-          echo "installer: $(pwd)/dist/SenanoDtool-${VERSION}-win64-setup.exe"
+          echo "installer: $(pwd)/dist/SenanoDtool-${VERSION_NORM}-win64-setup.exe"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

@@ -1,4 +1,4 @@
-; Senano Dtool  Windows 安装器（NSIS 3.x + Modern UI 2）
+﻿; Senano Dtool  Windows 安装器（NSIS 3.x + Modern UI 2）
 ;
 ; 由 CI 调用 makensis 编译，关键路径与版本通过 /D 宏传入：
 ;   makensis /DVERSION=0.1.0 /DSRC_EXE=D:\...\senano-dtool.exe
@@ -33,6 +33,10 @@ Unicode true
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define UNINST_ROOT_KEY HKCU
 
+; ---- 版本处理：VERSION 需为纯数字格式（无 v 前缀），VI 版本字段必须 4 段 X.X.X.X ----
+; 传给 NSIS 前在 workflow 中已做 ${VERSION#v} 归一化，此处直接使用；若无前缀则原样使用
+!define VERSION_4 "${VERSION}.0"
+
 ; ---- 安装器基本信息 ----
 Name "${APP_NAME}"
 OutFile "${SETUP_EXE}"
@@ -41,15 +45,15 @@ InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "Software\${APP_NAME}" "InstallDir"
 RequestExecutionLevel user
 
-; 文件版本信息（VERSION 按 X.Y.Z 传参，补 .0 凑足 A.B.C.D）
+; 文件版本信息
 VIAddVersionKey "ProductName"    "${APP_NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
 VIAddVersionKey "FileDescription" "${APP_NAME} Installer"
-VIAddVersionKey "FileVersion"     "${VERSION}"
+VIAddVersionKey "FileVersion"     "${VERSION_4}"
 VIAddVersionKey "CompanyName"     "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright"  "Copyright (c) ${PUBLISHER}"
-VIProductVersion "${VERSION}.0"
-VIFileVersion "${VERSION}.0"
+VIProductVersion "${VERSION_4}"
+VIFileVersion     "${VERSION_4}"
 
 ; ---- UI ----
 Icon "${APP_ICON}"
@@ -68,7 +72,7 @@ Icon "${APP_ICON}"
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
 
-; per-user 安装：外壳变量一律取“当前用户”上下文
+; per-user 安装：外壳变量一律取"当前用户"上下文
 Section "Install"
   SetShellVarContext current
 
